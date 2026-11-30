@@ -45,7 +45,8 @@ const QUAD = { "1": "NW", "2": "NE", "3": "SE", "4": "SW", "5": "Bridges", "0": 
 // Settings can be tried out with ?radius=20&stub=40 before saving.
 const QS = new URLSearchParams(location.search);
 const RADIUS = +(QS.get("radius") || 30);   // a stretch of street counts once a track passes within this many meters...
-const ALONG = Math.cos(35 * Math.PI / 180);   // ...heading along it (within 35°), not just crossing it.
+const ALONG_DEG = +(QS.get("along") || 35);
+const ALONG = Math.cos(ALONG_DEG * Math.PI / 180);   // ...heading along it (within 35°), not just crossing it.
 // A short covered piece at the end of a block, with the rest of that block untouched, is a corner clipped while
 // turning, not the street. Covered pieces shorter than STUB meters that touch a block's end are dropped (blocks
 // shorter than that keep theirs only if covered end to end). Short pieces in the middle of a block (under half
@@ -221,7 +222,7 @@ async function build(save) {
     log(`${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
     log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
     log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
-    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: 35, stub: STUB, nearest: NEAREST }, byQuadrant, timeline, names, byStreet, blocks });
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST }, byQuadrant, timeline, names, byStreet, blocks });
     log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
     window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs };
 
