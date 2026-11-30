@@ -58,9 +58,11 @@ const NEAREST = QS.get("nearest") !== "0";   // each track point counts only tow
 // cuts across at an angle sweeps from one side to the other instead.
 const CROSS = +(QS.get("cross") ?? 100);
 const SPREAD = +(QS.get("spread") || 35);   // a crossing sweeps ~2 x RADIUS across; steady travel, even with downtown GPS bounce, stays well under this
-// Whole blocks only: a block counts once at least BLOCK of it is covered (GPS rarely starts right at the corner),
-// and then all of it counts, from the day it got there. Partial blocks count for nothing. 0 turns this off.
+// Blocks: once at least BLOCK of a block is covered (GPS rarely starts right at the corner), all of it counts, from
+// the day it got there. Short of that, a covered stretch still counts if it's at least MINRUN meters long (a long
+// park or campus block ridden partway is real); shorter partial bits are dropped. BLOCK=0 turns this off.
 const BLOCK = +(QS.get("block") ?? 0.8);
+const MINRUN = +(QS.get("minrun") ?? 80);
 
 async function build(save) {
   $("go").disabled = $("dry").disabled = true; $("log").textContent = "";
@@ -246,7 +248,14 @@ async function build(save) {
           const day = got[Math.max(0, Math.ceil(BLOCK * n) - 1)];   // the day the block reached the threshold
           for (let i = 0; i < n; i++) dd[i] = day;
           blockRule.full++;
-        } else if (got.length) { blockRule.partial++; blockRule.m += got.length * seg; for (let i = 0; i < n; i++) dd[i] = 0; }
+        } else if (got.length) {
+          for (let i = 0; i < n; ) {
+            if (!dd[i]) { i++; continue; }
+            let j = i; while (j + 1 < n && dd[j + 1]) j++;
+            if ((j - i + 1) * seg < MINRUN) { for (let k = i; k <= j; k++) dd[k] = 0; blockRule.partial++; blockRule.m += (j - i + 1) * seg; }
+            i = j + 1;
+          }
+        }
       }
       const runs = [];
       for (let i = 0; i < n; i++) {
@@ -278,11 +287,11 @@ async function build(save) {
     const byQuadrant = Object.fromEntries(Object.entries(quad).map(([k, [c, t]]) => [k, [+(c / 1609.344).toFixed(1), +(t / 1609.344).toFixed(1)]]));
     const byStreet = [...street.entries()].map(([n, [c, t]]) => [nameIx.get(n), Math.round(c), Math.round(t)]);
     log(`\nSettings: within ${RADIUS} m of the closest street heading the same way, stubs under ${STUB} m dropped (${stubs.n.toLocaleString()} stubs, ${(stubs.m / 1609.344).toFixed(1)} mi), short pieces only crossed at an angle dropped (${crossed.n.toLocaleString()}, ${(crossed.m / 1609.344).toFixed(1)} mi).` +
-      (BLOCK ? ` Whole blocks only (${Math.round(BLOCK * 100)}%+): ${blockRule.full.toLocaleString()} blocks done, ${blockRule.partial.toLocaleString()} partial ones (${(blockRule.m / 1609.344).toFixed(1)} mi) left out.` : ""));
+      (BLOCK ? ` Whole blocks only (${Math.round(BLOCK * 100)}%+): ${blockRule.full.toLocaleString()} blocks done, ${blockRule.partial.toLocaleString()} short partial pieces under ${MINRUN} m (${(blockRule.m / 1609.344).toFixed(1)} mi) left out.` : ""));
     log(`${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
     log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
     log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
-    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST, cross: CROSS, spread: SPREAD, tol: TOL, block: BLOCK }, byQuadrant, timeline, names, byStreet, blocks });
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST, cross: CROSS, spread: SPREAD, tol: TOL, block: BLOCK, minrun: MINRUN }, byQuadrant, timeline, names, byStreet, blocks });
     log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
     window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs, crossed, blockRule };
 
