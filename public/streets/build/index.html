@@ -42,8 +42,15 @@ const tick = () => new Promise(r => setTimeout(r, 0));
 const LAYER = "https://maps2.dcgis.dc.gov/dcgis/rest/services/DCGIS_DATA/Transportation_WebMercator/MapServer/163/query";
 const FREEWAY = new Set(["1", "2"]), CLOSED = new Set(["4", "5", "6", "9", "10", "11"]);
 const QUAD = { "1": "NW", "2": "NE", "3": "SE", "4": "SW", "5": "Bridges", "0": "Other" };
-const RADIUS = 30;   // a stretch of street counts once a track passes within this many meters...
-const ALONG = Math.cos(35 * Math.PI / 180);   // ...heading along it (within 35°), not just crossing it
+// Settings can be tried out with ?radius=20&stub=40 before saving.
+const QS = new URLSearchParams(location.search);
+const RADIUS = +(QS.get("radius") || 25);   // a stretch of street counts once a track passes within this many meters...
+const ALONG = Math.cos(35 * Math.PI / 180);   // ...heading along it (within 35°), not just crossing it.
+// A short covered piece at the end of a block, with the rest of that block untouched, is a corner clipped while
+// turning, not the street. Covered pieces shorter than STUB meters that touch a block's end are dropped (blocks
+// shorter than that keep theirs only if covered end to end). Short pieces in the middle of a block (under half
+// that) are dropped too.
+const STUB = +(QS.get("stub") ?? 40);
 
 async function build(save) {
   $("go").disabled = $("dry").disabled = true; $("log").textContent = "";
@@ -118,7 +125,7 @@ async function build(save) {
     const names = [], nameIx = new Map(), blocks = [];
     const added = new Map();               // day -> meters first covered that day
     const quad = {}, street = new Map();
-    let total = 0;
+    let total = 0; const stubs = { n: 0, m: 0 };
     for (let b = 0; b < kept.length; b++) {
       const f = kept[b], g = f.geometry;
       const parts = g.type === "MultiLineString" ? g.coordinates : [g.coordinates];
@@ -129,11 +136,28 @@ async function build(save) {
         const latlngs = coords.map(c => [c[1], c[0]]);
         const mm = S.measure(latlngs); if (mm.length < 1) continue;
         const n = S.samplesFor(mm.length), seg = mm.length / (n - 1);
-        const runs = [];
+        const dd = new Array(n);
         for (let i = 0; i < n; i++) {
           const [x, y] = S.at(mm, i * seg);
           const [sx, sy] = S.heading(mm, i * seg);
-          const d = firstDay(x, y, sx, sy);
+          dd[i] = firstDay(x, y, sx, sy);
+        }
+        // Drop stubs: covered stretches too short to be the street itself.
+        if (STUB > 0) {
+          for (let i = 0; i < n; ) {
+            if (!dd[i]) { i++; continue; }
+            let j = i; while (j + 1 < n && dd[j + 1]) j++;
+            const len = (j - i + 1) * seg, atEnd = i === 0 || j === n - 1, whole = i === 0 && j === n - 1;
+            if (!whole && (atEnd ? len < STUB : len < STUB / 2)) {
+              for (let k = i; k <= j; k++) dd[k] = 0;
+              stubs.n++; stubs.m += len;
+            }
+            i = j + 1;
+          }
+        }
+        const runs = [];
+        for (let i = 0; i < n; i++) {
+          const d = dd[i];
           if (runs.length && runs[runs.length - 2] === d) runs[runs.length - 1]++; else runs.push(d, 1);
           // each sample stands for one step of street (half a step at each end)
           const w = (i === 0 || i === n - 1) ? seg / 2 : seg;
@@ -161,12 +185,13 @@ async function build(save) {
     };
     const byQuadrant = Object.fromEntries(Object.entries(quad).map(([k, [c, t]]) => [k, [+(c / 1609.344).toFixed(1), +(t / 1609.344).toFixed(1)]]));
     const byStreet = [...street.entries()].map(([n, [c, t]]) => [nameIx.get(n), Math.round(c), Math.round(t)]);
-    log(`\n${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
+    log(`\nSettings: within ${RADIUS} m, heading along the street, stubs under ${STUB} m dropped (${stubs.n.toLocaleString()} stubs, ${(stubs.m / 1609.344).toFixed(1)} mi).`);
+    log(`${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
     log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
     log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
-    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: 35 }, byQuadrant, timeline, names, byStreet, blocks });
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: 35, stub: STUB }, byQuadrant, timeline, names, byStreet, blocks });
     log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
-    window.__streets = { summary, byQuadrant, timeline, byStreet, names };
+    window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs };
 
     if (save) {
       const key = savedKey() || $("key").value.trim();
