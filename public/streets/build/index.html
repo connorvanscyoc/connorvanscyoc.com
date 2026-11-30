@@ -52,15 +52,15 @@ const ALONG = Math.cos(ALONG_DEG * Math.PI / 180);   // ...heading along it (wit
 // shorter than that keep theirs only if covered end to end). Short pieces in the middle of a block (under half
 // that) are dropped too.
 const STUB = +(QS.get("stub") ?? 40);
-const NEAREST = QS.get("nearest") !== "0";
+const NEAREST = QS.get("nearest") !== "0";   // each track point counts only toward its closest street (and that street's other carriageway)
 // Short covered pieces (under CROSS meters) also need one activity that actually ran along them: its points keep
 // a steady distance from the street's center line (spread under SPREAD m) over at least half the piece. A track that
 // cuts across at an angle sweeps from one side to the other instead.
 const CROSS = +(QS.get("cross") ?? 100);
-const SPREAD = +(QS.get("spread") || 35);
+const SPREAD = +(QS.get("spread") || 35);   // a crossing sweeps ~2 x RADIUS across; steady travel, even with downtown GPS bounce, stays well under this
 // Whole blocks only: a block counts once at least BLOCK of it is covered (GPS rarely starts right at the corner),
 // and then all of it counts, from the day it got there. Partial blocks count for nothing. 0 turns this off.
-const BLOCK = +(QS.get("block") ?? 0.8);   // a crossing sweeps ~2 x RADIUS across; steady travel, even with downtown GPS bounce, stays well under this   // each track point counts only toward its closest street (and that street's other carriageway)
+const BLOCK = +(QS.get("block") ?? 0.8);
 
 async function build(save) {
   $("go").disabled = $("dry").disabled = true; $("log").textContent = "";
