@@ -60,7 +60,7 @@ const CROSS = +(QS.get("cross") ?? 100);
 const SPREAD = +(QS.get("spread") || 35);
 // Whole blocks only: a block counts once at least BLOCK of it is covered (GPS rarely starts right at the corner),
 // and then all of it counts, from the day it got there. Partial blocks count for nothing. 0 turns this off.
-const BLOCK = +(QS.get("block") ?? 0.9);   // a crossing sweeps ~2 x RADIUS across; steady travel, even with downtown GPS bounce, stays well under this   // each track point counts only toward its closest street (and that street's other carriageway)
+const BLOCK = +(QS.get("block") ?? 0.8);   // a crossing sweeps ~2 x RADIUS across; steady travel, even with downtown GPS bounce, stays well under this   // each track point counts only toward its closest street (and that street's other carriageway)
 
 async function build(save) {
   $("go").disabled = $("dry").disabled = true; $("log").textContent = "";
