@@ -54,9 +54,10 @@ const ALONG = Math.cos(ALONG_DEG * Math.PI / 180);   // ...heading along it (wit
 const STUB = +(QS.get("stub") ?? 40);
 const NEAREST = QS.get("nearest") !== "0";
 // Short covered pieces (under CROSS meters) also need one activity that actually ran along them: its points keep
-// a steady distance from the street's center line (spread under 20 m) over at least half the piece. A track that
+// a steady distance from the street's center line (spread under SPREAD m) over at least half the piece. A track that
 // cuts across at an angle sweeps from one side to the other instead.
-const CROSS = +(QS.get("cross") ?? 100);   // each track point counts only toward its closest street (and that street's other carriageway)
+const CROSS = +(QS.get("cross") ?? 100);
+const SPREAD = +(QS.get("spread") || 35);   // a crossing sweeps ~2 x RADIUS across; steady travel, even with downtown GPS bounce, stays well under this   // each track point counts only toward its closest street (and that street's other carriageway)
 
 async function build(save) {
   $("go").disabled = $("dry").disabled = true; $("log").textContent = "";
@@ -184,7 +185,7 @@ async function build(save) {
         else { r[0] = Math.min(r[0], lat); r[1] = Math.max(r[1], lat); r[2] = Math.min(r[2], along); r[3] = Math.max(r[3], along); r[4]++; }
       }
       const span = (last - first) * seg;
-      for (const r of by.values()) if (r[4] >= 2 && r[1] - r[0] < 20 && r[3] - r[2] >= 0.5 * span) return true;
+      for (const r of by.values()) if (r[4] >= 2 && r[1] - r[0] < SPREAD && r[3] - r[2] >= 0.5 * span) return true;
       return false;
     }
     function firstDay(k) {
@@ -267,7 +268,7 @@ async function build(save) {
     log(`${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
     log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
     log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
-    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST, cross: CROSS }, byQuadrant, timeline, names, byStreet, blocks });
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST, cross: CROSS, spread: SPREAD }, byQuadrant, timeline, names, byStreet, blocks });
     log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
     window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs, crossed };
 
