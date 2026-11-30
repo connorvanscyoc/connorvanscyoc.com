@@ -156,7 +156,10 @@
   });
   const width = () => map.getZoom() >= 15 ? 3 : map.getZoom() >= 13 ? 2 : 1.2;
   const todo = L.polyline(blocks.map(b => b.ll), { renderer, color: "#c4c8ce", weight: width(), opacity: 1, interactive: false }).addTo(map);
-  map.fitBounds(todo.getBounds(), { padding: [10, 10] });
+  // A link like /streets/#map=38.935,-77.02,15 opens the map on that spot.
+  const at = location.hash.match(/map=(-?[\d.]+),(-?[\d.]+),([\d.]+)/);
+  if (at) { map.setView([+at[1], +at[2]], +at[3]); setTimeout(() => $("map").scrollIntoView({ block: "center" }), 50); }
+  else map.fitBounds(todo.getBounds(), { padding: [10, 10] });
   const done = L.polyline([], { renderer, color: "#E91436", weight: width() + 0.6, opacity: 0.95, interactive: false, lineCap: "butt" }).addTo(map);
   map.on("zoomend", () => { todo.setStyle({ weight: width() }); done.setStyle({ weight: width() + 0.6 }); });
 
