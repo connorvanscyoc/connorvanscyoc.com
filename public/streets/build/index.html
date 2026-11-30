@@ -85,7 +85,9 @@ async function build(save) {
     const W = Math.ceil((X1 - X0) / RADIUS), H = Math.ceil((Y1 - Y0) / RADIUS);
     let px = [], py = [], pd = [], pu = [], pv = [], pa = [];   // position, day, and which way the track was heading
     let used = 0;
+    const ONLY = QS.get("only");   // for checking: ?only=762 uses just that activity
     for (let ai = 0; ai < T.activities.length; ai++) {
+      if (ONLY != null && String(ai) !== ONLY) continue;
       const a = T.activities[ai], day = S.dayOf(a.d);
       let any = false;
       for (const enc of a.p) {
