@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Rebuild every street · Connor Van Scyoc</title>
+<style>
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: #fff; color: #141414; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 28px; margin: 0 0 8px; }
+  p { color: #555; }
+  button { font: inherit; font-weight: 650; padding: 10px 18px; border-radius: 999px; border: 0; background: #141414; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .4; cursor: default; }
+  pre { background: #f4f4f2; border-radius: 8px; padding: 14px; white-space: pre-wrap; font-size: 13px; min-height: 120px; }
+  label { display: block; margin: 16px 0; }
+  input { font: inherit; padding: 6px 10px; width: 100%; box-sizing: border-box; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Rebuild every street</h1>
+  <p>Downloads DC's street map, checks every block against the heatmap's tracks, and saves the result for connorvanscyoc.com/streets. Run it after the heatmap gets new activities. Takes about a minute.</p>
+  <label id="keyRow" hidden>Owner key <input id="key" type="password" autocomplete="off"></label>
+  <button id="go" type="button">Rebuild and save</button>
+  <button id="dry" type="button" style="background:#666">Rebuild without saving</button>
+  <pre id="log"></pre>
+</div>
+<script src="../lib.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const m = location.hash.match(/key=([^&]+)/);
+if (m) { try { localStorage.setItem("banana-key", decodeURIComponent(m[1])); } catch {} history.replaceState(null, "", location.pathname); }
+const savedKey = () => { try { return localStorage.getItem("banana-key") || ""; } catch { return ""; } };
+if (!savedKey()) $("keyRow").hidden = false;
+const log = s => { $("log").textContent += s + "\n"; };
+const tick = () => new Promise(r => setTimeout(r, 0));
+
+// What counts as a street: DC's Roadway Block layer (streets only; no alleys, trails or driveways),
+// minus interstates and freeways (FHWA class 1-2: no walking or biking) and roads that are private,
+// military or Metro's (ownership 4, 5, 6, 9, 10, 11).
+const LAYER = "https://maps2.dcgis.dc.gov/dcgis/rest/services/DCGIS_DATA/Transportation_WebMercator/MapServer/163/query";
+const FREEWAY = new Set(["1", "2"]), CLOSED = new Set(["4", "5", "6", "9", "10", "11"]);
+const QUAD = { "1": "NW", "2": "NE", "3": "SE", "4": "SW", "5": "Bridges", "0": "Other" };
+const RADIUS = 30;   // a stretch of street counts once a track passes within this many meters
+
+async function build(save) {
+  $("go").disabled = $("dry").disabled = true; $("log").textContent = "";
+  try {
+    const S = window.Streets;
+    // 1. DC's streets
+    let feats = [];
+    for (let off = 0; ; off += 2000) {
+      const url = `${LAYER}?where=1%3D1&outFields=ROUTENAME,QUADRANT,FHWAFUNCTIONALCLASS,OWNERSHIP&outSR=4326&resultOffset=${off}&resultRecordCount=2000&f=geojson`;
+      const j = await fetch(url).then(r => r.json());
+      if (!j.features) throw new Error("DC's street map didn't answer: " + JSON.stringify(j).slice(0, 200));
+      feats = feats.concat(j.features);
+      log(`Downloaded ${feats.length.toLocaleString()} blocks…`); await tick();
+      if (j.features.length < 2000) break;
+    }
+    const kept = feats.filter(f => f.geometry && !FREEWAY.has(String(f.properties.FHWAFUNCTIONALCLASS)) && !CLOSED.has(String(f.properties.OWNERSHIP)));
+    log(`${kept.length.toLocaleString()} blocks count as streets (left out ${(feats.length - kept.length).toLocaleString()}: freeways, private, military, Metro).`);
+
+    // 2. My tracks, from the heatmap
+    const T = await fetch("/heatmap/tracks.json", { cache: "no-store" }).then(r => r.json());
+    const X0 = -8500, X1 = 11200, Y0 = -13000, Y1 = 11300;          // DC, in meters around the middle
+    const W = Math.ceil((X1 - X0) / RADIUS), H = Math.ceil((Y1 - Y0) / RADIUS);
+    let px = [], py = [], pd = [];
+    let used = 0;
+    for (const a of T.activities) {
+      const day = S.dayOf(a.d);
+      let any = false;
+      for (const enc of a.p) {
+        const pts = S.decode(enc).map(p => S.project(p[0], p[1]));
+        for (let i = 0; i < pts.length; i++) {
+          const [x, y] = pts[i];
+          const next = pts[i + 1];
+          const n = next ? Math.max(1, Math.ceil(Math.hypot(next[0] - x, next[1] - y) / 8)) : 1;
+          for (let k = 0; k < n; k++) {
+            const t = k / n, qx = next ? x + (next[0] - x) * t : x, qy = next ? y + (next[1] - y) * t : y;
+            if (qx < X0 || qx >= X1 || qy < Y0 || qy >= Y1) continue;
+            px.push(qx); py.push(qy); pd.push(day); any = true;
+          }
+        }
+      }
+      if (any) used++;
+    }
+    log(`${used} activities pass through DC (${px.length.toLocaleString()} track points every 8 m).`); await tick();
+
+    // 3. Grid the track points so each street sample only looks at its neighbors
+    const cellOf = (x, y) => Math.floor((y - Y0) / RADIUS) * W + Math.floor((x - X0) / RADIUS);
+    const count = new Int32Array(W * H + 1);
+    for (let i = 0; i < px.length; i++) count[cellOf(px[i], py[i]) + 1]++;
+    for (let c = 0; c < W * H; c++) count[c + 1] += count[c];
+    const fill = count.slice(), order = new Int32Array(px.length);
+    for (let i = 0; i < px.length; i++) order[fill[cellOf(px[i], py[i])]++] = i;
+    const R2 = RADIUS * RADIUS;
+    function firstDay(x, y) {
+      const cx = Math.floor((x - X0) / RADIUS), cy = Math.floor((y - Y0) / RADIUS);
+      let best = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const gx = cx + dx, gy = cy + dy; if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
+        const c = gy * W + gx;
+        for (let k = count[c]; k < count[c + 1]; k++) {
+          const i = order[k], ex = px[i] - x, ey = py[i] - y;
+          if (ex * ex + ey * ey <= R2 && (best === 0 || pd[i] < best)) best = pd[i];
+        }
+      }
+      return best;   // 0 = never
+    }
+
+    // 4. Check every street, about every 10 m
+    const names = [], nameIx = new Map(), blocks = [];
+    const added = new Map();               // day -> meters first covered that day
+    const quad = {}, street = new Map();
+    let total = 0;
+    for (let b = 0; b < kept.length; b++) {
+      const f = kept[b], g = f.geometry;
+      const parts = g.type === "MultiLineString" ? g.coordinates : [g.coordinates];
+      const name = (f.properties.ROUTENAME || "Unnamed street").replace(/\s+/g, " ").trim();
+      if (!nameIx.has(name)) { nameIx.set(name, names.length); names.push(name); }
+      const q = QUAD[String(f.properties.QUADRANT)] || "Other";
+      for (const coords of parts) {
+        const latlngs = coords.map(c => [c[1], c[0]]);
+        const mm = S.measure(latlngs); if (mm.length < 1) continue;
+        const n = S.samplesFor(mm.length), seg = mm.length / (n - 1);
+        const runs = [];
+        for (let i = 0; i < n; i++) {
+          const [x, y] = S.at(mm, i * seg);
+          const d = firstDay(x, y);
+          if (runs.length && runs[runs.length - 2] === d) runs[runs.length - 1]++; else runs.push(d, 1);
+          // each sample stands for one step of street (half a step at each end)
+          const w = (i === 0 || i === n - 1) ? seg / 2 : seg;
+          if (d) added.set(d, (added.get(d) || 0) + w);
+          quad[q] = quad[q] || [0, 0]; quad[q][1] += w; if (d) quad[q][0] += w;
+          const st = street.get(name) || [0, 0]; st[1] += w; if (d) st[0] += w; street.set(name, st);
+        }
+        total += mm.length;
+        blocks.push([nameIx.get(name), q, S.encode(latlngs), runs]);
+      }
+      if (b % 1500 === 0) { log(`Checked ${b.toLocaleString()} of ${kept.length.toLocaleString()} blocks…`); await tick(); }
+    }
+
+    // 5. Totals and the journey over time
+    const covered = [...added.values()].reduce((s, v) => s + v, 0);
+    const days = [...added.keys()].sort((a, b) => a - b);
+    const timeline = []; let run = 0;
+    for (const d of days) { run += added.get(d); timeline.push([d, Math.round(run)]); }
+    const st = [...street.values()];
+    const summary = {
+      totalMiles: +(total / 1609.344).toFixed(1), coveredMiles: +(covered / 1609.344).toFixed(1),
+      percent: +(100 * covered / total).toFixed(2),
+      streets: st.length, streetsStarted: st.filter(s => s[0] > 0).length, streetsDone: st.filter(s => s[0] >= 0.95 * s[1]).length,
+      blocks: blocks.length, built: new Date().toISOString(), tracksBuilt: T.built
+    };
+    const byQuadrant = Object.fromEntries(Object.entries(quad).map(([k, [c, t]]) => [k, [+(c / 1609.344).toFixed(1), +(t / 1609.344).toFixed(1)]]));
+    const byStreet = [...street.entries()].map(([n, [c, t]]) => [nameIx.get(n), Math.round(c), Math.round(t)]);
+    log(`\n${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
+    log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
+    log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP }, byQuadrant, timeline, names, byStreet, blocks });
+    log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
+    window.__streets = { summary, byQuadrant, timeline, byStreet, names };
+
+    if (save) {
+      const key = savedKey() || $("key").value.trim();
+      if (!key) throw new Error("Enter the owner key to save.");
+      for (const [path, body] of [["/api/streets", data], ["/api/streets/summary", JSON.stringify({ v: 1, ...summary })]]) {
+        const r = await fetch(path, { method: "PUT", headers: { "content-type": "application/json", authorization: "Bearer " + key }, body });
+        if (!r.ok) throw new Error(`Saving ${path} failed: ${r.status} ${await r.text()}`);
+      }
+      try { localStorage.setItem("banana-key", key); } catch {}
+      log("Saved. connorvanscyoc.com/streets now shows this.");
+    }
+  } catch (e) { log("\nStopped: " + e.message); }
+  $("go").disabled = $("dry").disabled = false;
+}
+$("go").addEventListener("click", () => build(true));
+$("dry").addEventListener("click", () => build(false));
+</script>
+</body>
+</html>

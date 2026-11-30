@@ -106,6 +106,30 @@ async function center(req, env) {
   return json({ error: "Method not allowed." }, 405);
 }
 
+/* /api/streets: every street in DC. Worked out in a browser by /streets/build (owner key) and
+   stored whole, so the public page loads it in one go. /api/streets/summary is the small part
+   (percent, miles) for the home page. GET public, PUT owner key. Not parsed here, to stay
+   well inside the Worker's CPU limit. */
+async function streets(req, env, part) {
+  if (!env.BANANAS) return json({ error: "Not connected yet." }, 503);
+  const key = part === "summary" ? "streets:summary" : "streets:data";
+  if (req.method === "GET") {
+    const raw = await env.BANANAS.get(key);
+    return raw ? new Response(raw, { headers: { "content-type": "application/json", "cache-control": "public, max-age=300", ...CORS } })
+               : json({ error: "Not worked out yet." }, 404);
+  }
+  if (req.method === "PUT") {
+    const auth = req.headers.get("authorization") || "";
+    if (!env.BANANA_KEY || auth !== "Bearer " + env.BANANA_KEY) return json({ error: "Wrong key." }, 401);
+    const text = await req.text();
+    if (text.length > 20 * 1024 * 1024) return json({ error: "Too big." }, 413);
+    if (!/^\{"v":\d+,/.test(text)) return json({ error: "That doesn't look like streets data." }, 400);
+    await env.BANANAS.put(key, text);
+    return json({ ok: true, bytes: text.length });
+  }
+  return json({ error: "Method not allowed." }, 405);
+}
+
 /* /api/tracker/script and /api/tracker/gps: the tracker app's two Apps Script addresses,
    kept as secrets (PIE_SCRIPT_URL, TRACKER_GPS_URL). Owner key required. Method, query
    string and body pass through untouched, so the app behaves exactly as it did before. */
@@ -144,6 +168,8 @@ export default {
     if (url.pathname === "/api/pie") return pie(req, env, json, "summary");
     if (url.pathname === "/api/pie/timeline") return pie(req, env, json, "timeline");
     if (url.pathname === "/api/pie/center" || url.pathname === "/api/tracker/center") return center(req, env);
+    if (url.pathname === "/api/streets") return streets(req, env, "data");
+    if (url.pathname === "/api/streets/summary") return streets(req, env, "summary");
     if (url.pathname === "/api/therapy") return therapy(req, env, json);
     if (url.pathname === "/api/tracker/script") return tracker(req, env, "script");
     if (url.pathname === "/api/tracker/gps") return tracker(req, env, "gps");
