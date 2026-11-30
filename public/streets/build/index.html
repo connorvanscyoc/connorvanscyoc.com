@@ -52,7 +52,11 @@ const ALONG = Math.cos(ALONG_DEG * Math.PI / 180);   // ...heading along it (wit
 // shorter than that keep theirs only if covered end to end). Short pieces in the middle of a block (under half
 // that) are dropped too.
 const STUB = +(QS.get("stub") ?? 40);
-const NEAREST = QS.get("nearest") !== "0";   // each track point counts only toward its closest street (and that street's other carriageway)
+const NEAREST = QS.get("nearest") !== "0";
+// Short covered pieces (under CROSS meters) also need one activity that actually ran along them: its points keep
+// a steady distance from the street's center line (spread under 20 m) over at least half the piece. A track that
+// cuts across at an angle sweeps from one side to the other instead.
+const CROSS = +(QS.get("cross") ?? 100);   // each track point counts only toward its closest street (and that street's other carriageway)
 
 async function build(save) {
   $("go").disabled = $("dry").disabled = true; $("log").textContent = "";
@@ -75,10 +79,10 @@ async function build(save) {
     const T = await fetch("/heatmap/tracks.json", { cache: "no-store" }).then(r => r.json());
     const X0 = -8500, X1 = 11200, Y0 = -13000, Y1 = 11300;          // DC, in meters around the middle
     const W = Math.ceil((X1 - X0) / RADIUS), H = Math.ceil((Y1 - Y0) / RADIUS);
-    let px = [], py = [], pd = [], pu = [], pv = [];   // position, day, and which way the track was heading
+    let px = [], py = [], pd = [], pu = [], pv = [], pa = [];   // position, day, and which way the track was heading
     let used = 0;
-    for (const a of T.activities) {
-      const day = S.dayOf(a.d);
+    for (let ai = 0; ai < T.activities.length; ai++) {
+      const a = T.activities[ai], day = S.dayOf(a.d);
       let any = false;
       for (const enc of a.p) {
         const pts = S.decode(enc).map(p => S.project(p[0], p[1]));
@@ -93,7 +97,7 @@ async function build(save) {
           for (let k = 0; k < n; k++) {
             const t = k / n, qx = next ? x + (next[0] - x) * t : x, qy = next ? y + (next[1] - y) * t : y;
             if (qx < X0 || qx >= X1 || qy < Y0 || qy >= Y1) continue;
-            px.push(qx); py.push(qy); pd.push(day); pu.push(hx / hl); pv.push(hy / hl); any = true;
+            px.push(qx); py.push(qy); pd.push(day); pu.push(hx / hl); pv.push(hy / hl); pa.push(ai); any = true;
           }
         }
       }
@@ -154,6 +158,29 @@ async function build(save) {
       near[i] = Math.sqrt(best); nearName[i] = bn;
       if (i % 200000 === 0) { log(`Matched ${i.toLocaleString()} of ${px.length.toLocaleString()} track points…`); await tick(); }
     }
+    const credits = (i, k, d2) => d2 <= R2 && (!NEAREST || sn[k] === nearName[i] || Math.sqrt(d2) <= near[i] + TOL) && Math.abs(pu[i] * su[k] + pv[i] * sv[k]) >= ALONG;
+    // Did any single activity run along samples first..last (not just cut across them)?
+    function ranAlong(first, last, seg) {
+      const by = new Map();   // activity -> [minLat, maxLat, minAlong, maxAlong, n]
+      for (let k = first; k <= last; k++) {
+        const x = sx[k], y = sy[k], cx = Math.floor((x - X0) / RADIUS), cy = Math.floor((y - Y0) / RADIUS);
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const gx = cx + dx, gy = cy + dy; if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
+          const c = gy * W + gx;
+          for (let m = count[c]; m < count[c + 1]; m++) {
+            const i = order[m], ex = px[i] - x, ey = py[i] - y;
+            if (!credits(i, k, ex * ex + ey * ey)) continue;
+            const lat = -ex * sv[k] + ey * su[k], along = (k - first) * seg + ex * su[k] + ey * sv[k];
+            const r = by.get(pa[i]);
+            if (!r) by.set(pa[i], [lat, lat, along, along, 1]);
+            else { r[0] = Math.min(r[0], lat); r[1] = Math.max(r[1], lat); r[2] = Math.min(r[2], along); r[3] = Math.max(r[3], along); r[4]++; }
+          }
+        }
+      }
+      const span = (last - first) * seg;
+      for (const r of by.values()) if (r[4] >= 2 && r[1] - r[0] < 20 && r[3] - r[2] >= 0.5 * span) return true;
+      return false;
+    }
     function firstDay(k) {
       const x = sx[k], y = sy[k];
       const cx = Math.floor((x - X0) / RADIUS), cy = Math.floor((y - Y0) / RADIUS);
@@ -163,7 +190,7 @@ async function build(save) {
         const c = gy * W + gx;
         for (let m = count[c]; m < count[c + 1]; m++) {
           const i = order[m], ex = px[i] - x, ey = py[i] - y, d2 = ex * ex + ey * ey;
-          if (d2 <= R2 && (!NEAREST || sn[k] === nearName[i] || Math.sqrt(d2) <= near[i] + TOL) && Math.abs(pu[i] * su[k] + pv[i] * sv[k]) >= ALONG && (best === 0 || pd[i] < best)) best = pd[i];
+          if (credits(i, k, d2) && (best === 0 || pd[i] < best)) best = pd[i];
         }
       }
       return best;   // 0 = never
@@ -171,7 +198,7 @@ async function build(save) {
 
     // 6. Check every street
     const blocks = [], added = new Map(), quad = {}, street = new Map();
-    let total = 0; const stubs = { n: 0, m: 0 };
+    let total = 0; const stubs = { n: 0, m: 0 }, crossed = { n: 0, m: 0 };
     for (let b = 0; b < parts.length; b++) {
       const { name, q, latlngs, mm, n, seg, first } = parts[b];
       const dd = new Array(n);
@@ -185,6 +212,18 @@ async function build(save) {
           if (!whole && (atEnd ? len < STUB : len < STUB / 2)) {
             for (let k = i; k <= j; k++) dd[k] = 0;
             stubs.n++; stubs.m += len;
+          }
+          i = j + 1;
+        }
+      }
+      if (CROSS > 0) {
+        for (let i = 0; i < n; ) {
+          if (!dd[i]) { i++; continue; }
+          let j = i; while (j + 1 < n && dd[j + 1]) j++;
+          const len = (j - i + 1) * seg;
+          if (len < CROSS && !ranAlong(first + i, first + j, seg)) {
+            for (let k = i; k <= j; k++) dd[k] = 0;
+            crossed.n++; crossed.m += len;
           }
           i = j + 1;
         }
@@ -218,13 +257,13 @@ async function build(save) {
     };
     const byQuadrant = Object.fromEntries(Object.entries(quad).map(([k, [c, t]]) => [k, [+(c / 1609.344).toFixed(1), +(t / 1609.344).toFixed(1)]]));
     const byStreet = [...street.entries()].map(([n, [c, t]]) => [nameIx.get(n), Math.round(c), Math.round(t)]);
-    log(`\nSettings: within ${RADIUS} m of the closest street heading the same way, stubs under ${STUB} m dropped (${stubs.n.toLocaleString()} stubs, ${(stubs.m / 1609.344).toFixed(1)} mi).`);
+    log(`\nSettings: within ${RADIUS} m of the closest street heading the same way, stubs under ${STUB} m dropped (${stubs.n.toLocaleString()} stubs, ${(stubs.m / 1609.344).toFixed(1)} mi), short pieces only crossed at an angle dropped (${crossed.n.toLocaleString()}, ${(crossed.m / 1609.344).toFixed(1)} mi).`);
     log(`${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
     log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
     log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
-    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST }, byQuadrant, timeline, names, byStreet, blocks });
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST, cross: CROSS }, byQuadrant, timeline, names, byStreet, blocks });
     log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
-    window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs };
+    window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs, crossed };
 
     if (save) {
       const key = savedKey() || $("key").value.trim();
