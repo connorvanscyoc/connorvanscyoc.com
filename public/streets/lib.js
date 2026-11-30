@@ -51,6 +51,13 @@
     const seg = cum[i] - cum[i - 1] || 1, t = Math.max(0, Math.min(1, (d - cum[i - 1]) / seg));
     return [xy[i - 1][0] + (xy[i][0] - xy[i - 1][0]) * t, xy[i - 1][1] + (xy[i][1] - xy[i - 1][1]) * t];
   }
+  // Which way the line runs at distance d (a unit vector).
+  function heading(m, d) {
+    const { xy, cum } = m;
+    let i = 1; while (i < cum.length - 1 && cum[i] < d) i++;
+    const dx = xy[i][0] - xy[i - 1][0], dy = xy[i][1] - xy[i - 1][1], l = Math.hypot(dx, dy) || 1;
+    return [dx / l, dy / l];
+  }
   // The piece of a measured line between distances d0 and d1, as [lat, lng] points.
   function cut(m, d0, d1) {
     const out = [unproject(...at(m, d0))];
@@ -59,5 +66,5 @@
     return out;
   }
 
-  root.Streets = { project, unproject, dayOf, dateOf, decode, encode, measure, samplesFor, at, cut, STEP };
+  root.Streets = { project, unproject, dayOf, dateOf, decode, encode, measure, samplesFor, at, heading, cut, STEP };
 })(typeof window !== "undefined" ? window : globalThis);

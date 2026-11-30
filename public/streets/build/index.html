@@ -42,7 +42,8 @@ const tick = () => new Promise(r => setTimeout(r, 0));
 const LAYER = "https://maps2.dcgis.dc.gov/dcgis/rest/services/DCGIS_DATA/Transportation_WebMercator/MapServer/163/query";
 const FREEWAY = new Set(["1", "2"]), CLOSED = new Set(["4", "5", "6", "9", "10", "11"]);
 const QUAD = { "1": "NW", "2": "NE", "3": "SE", "4": "SW", "5": "Bridges", "0": "Other" };
-const RADIUS = 30;   // a stretch of street counts once a track passes within this many meters
+const RADIUS = 30;   // a stretch of street counts once a track passes within this many meters...
+const ALONG = Math.cos(35 * Math.PI / 180);   // ...heading along it (within 35°), not just crossing it
 
 async function build(save) {
   $("go").disabled = $("dry").disabled = true; $("log").textContent = "";
@@ -65,7 +66,7 @@ async function build(save) {
     const T = await fetch("/heatmap/tracks.json", { cache: "no-store" }).then(r => r.json());
     const X0 = -8500, X1 = 11200, Y0 = -13000, Y1 = 11300;          // DC, in meters around the middle
     const W = Math.ceil((X1 - X0) / RADIUS), H = Math.ceil((Y1 - Y0) / RADIUS);
-    let px = [], py = [], pd = [];
+    let px = [], py = [], pd = [], pu = [], pv = [];   // position, day, and which way the track was heading
     let used = 0;
     for (const a of T.activities) {
       const day = S.dayOf(a.d);
@@ -75,11 +76,15 @@ async function build(save) {
         for (let i = 0; i < pts.length; i++) {
           const [x, y] = pts[i];
           const next = pts[i + 1];
-          const n = next ? Math.max(1, Math.ceil(Math.hypot(next[0] - x, next[1] - y) / 8)) : 1;
+          const len = next ? Math.hypot(next[0] - x, next[1] - y) : 0;
+          const n = next ? Math.max(1, Math.ceil(len / 8)) : 1;
+          const prev = pts[i - 1], hx = next ? next[0] - x : prev ? x - prev[0] : 0, hy = next ? next[1] - y : prev ? y - prev[1] : 0;
+          const hl = Math.hypot(hx, hy);
+          if (!hl) continue;
           for (let k = 0; k < n; k++) {
             const t = k / n, qx = next ? x + (next[0] - x) * t : x, qy = next ? y + (next[1] - y) * t : y;
             if (qx < X0 || qx >= X1 || qy < Y0 || qy >= Y1) continue;
-            px.push(qx); py.push(qy); pd.push(day); any = true;
+            px.push(qx); py.push(qy); pd.push(day); pu.push(hx / hl); pv.push(hy / hl); any = true;
           }
         }
       }
@@ -95,7 +100,7 @@ async function build(save) {
     const fill = count.slice(), order = new Int32Array(px.length);
     for (let i = 0; i < px.length; i++) order[fill[cellOf(px[i], py[i])]++] = i;
     const R2 = RADIUS * RADIUS;
-    function firstDay(x, y) {
+    function firstDay(x, y, sx, sy) {
       const cx = Math.floor((x - X0) / RADIUS), cy = Math.floor((y - Y0) / RADIUS);
       let best = 0;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
@@ -103,7 +108,7 @@ async function build(save) {
         const c = gy * W + gx;
         for (let k = count[c]; k < count[c + 1]; k++) {
           const i = order[k], ex = px[i] - x, ey = py[i] - y;
-          if (ex * ex + ey * ey <= R2 && (best === 0 || pd[i] < best)) best = pd[i];
+          if (ex * ex + ey * ey <= R2 && Math.abs(pu[i] * sx + pv[i] * sy) >= ALONG && (best === 0 || pd[i] < best)) best = pd[i];
         }
       }
       return best;   // 0 = never
@@ -127,7 +132,8 @@ async function build(save) {
         const runs = [];
         for (let i = 0; i < n; i++) {
           const [x, y] = S.at(mm, i * seg);
-          const d = firstDay(x, y);
+          const [sx, sy] = S.heading(mm, i * seg);
+          const d = firstDay(x, y, sx, sy);
           if (runs.length && runs[runs.length - 2] === d) runs[runs.length - 1]++; else runs.push(d, 1);
           // each sample stands for one step of street (half a step at each end)
           const w = (i === 0 || i === n - 1) ? seg / 2 : seg;
@@ -158,7 +164,7 @@ async function build(save) {
     log(`\n${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
     log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
     log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
-    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP }, byQuadrant, timeline, names, byStreet, blocks });
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: 35 }, byQuadrant, timeline, names, byStreet, blocks });
     log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
     window.__streets = { summary, byQuadrant, timeline, byStreet, names };
 
