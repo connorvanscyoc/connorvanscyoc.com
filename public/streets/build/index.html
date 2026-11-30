@@ -44,7 +44,7 @@ const FREEWAY = new Set(["1", "2"]), CLOSED = new Set(["4", "5", "6", "9", "10",
 const QUAD = { "1": "NW", "2": "NE", "3": "SE", "4": "SW", "5": "Bridges", "0": "Other" };
 // Settings can be tried out with ?radius=20&stub=40 before saving.
 const QS = new URLSearchParams(location.search);
-const RADIUS = +(QS.get("radius") || 25);   // a stretch of street counts once a track passes within this many meters...
+const RADIUS = +(QS.get("radius") || 30);   // a stretch of street counts once a track passes within this many meters...
 const ALONG = Math.cos(35 * Math.PI / 180);   // ...heading along it (within 35°), not just crossing it.
 // A short covered piece at the end of a block, with the rest of that block untouched, is a corner clipped while
 // turning, not the street. Covered pieces shorter than STUB meters that touch a block's end are dropped (blocks
@@ -107,71 +107,102 @@ async function build(save) {
     const fill = count.slice(), order = new Int32Array(px.length);
     for (let i = 0; i < px.length; i++) order[fill[cellOf(px[i], py[i])]++] = i;
     const R2 = RADIUS * RADIUS;
-    function firstDay(x, y, sx, sy) {
+    // 4. Lay out every street as samples about every 10 m
+    const names = [], nameIx = new Map(), parts = [];
+    let ns = 0;
+    for (const f of kept) {
+      const g = f.geometry, lines = g.type === "MultiLineString" ? g.coordinates : [g.coordinates];
+      const name = (f.properties.ROUTENAME || "Unnamed street").replace(/\s+/g, " ").trim();
+      if (!nameIx.has(name)) { nameIx.set(name, names.length); names.push(name); }
+      const q = QUAD[String(f.properties.QUADRANT)] || "Other";
+      for (const coords of lines) {
+        const latlngs = coords.map(c => [c[1], c[0]]);
+        const mm = S.measure(latlngs); if (mm.length < 1) continue;
+        const n = S.samplesFor(mm.length);
+        parts.push({ name, q, latlngs, mm, n, seg: mm.length / (n - 1), first: ns }); ns += n;
+      }
+    }
+    const sx = new Float32Array(ns), sy = new Float32Array(ns), su = new Float32Array(ns), sv = new Float32Array(ns);
+    for (const pt of parts) for (let i = 0; i < pt.n; i++) {
+      const [x, y] = S.at(pt.mm, i * pt.seg), [u, v] = S.heading(pt.mm, i * pt.seg), k = pt.first + i;
+      sx[k] = x; sy[k] = y; su[k] = u; sv[k] = v;
+    }
+    const sCount = new Int32Array(W * H + 1), sOrder = new Int32Array(ns);
+    const sCell = k => (sx[k] < X0 || sx[k] >= X1 || sy[k] < Y0 || sy[k] >= Y1) ? -1 : cellOf(sx[k], sy[k]);
+    for (let k = 0; k < ns; k++) { const c = sCell(k); if (c >= 0) sCount[c + 1]++; }
+    for (let c = 0; c < W * H; c++) sCount[c + 1] += sCount[c];
+    { const f2 = sCount.slice(); for (let k = 0; k < ns; k++) { const c = sCell(k); if (c >= 0) sOrder[f2[c]++] = k; } }
+    log(`${ns.toLocaleString()} street samples.`); await tick();
+
+    // 5. Each track point belongs to the street it's closest to (among streets running its way).
+    //    Remember how far that is, so a parallel street a little farther off doesn't get credit too.
+    const TOL = 12;   // meters of slack, since samples are 10 m apart
+    const near = new Float32Array(px.length).fill(Infinity);
+    for (let i = 0; i < px.length; i++) {
+      const cx = Math.floor((px[i] - X0) / RADIUS), cy = Math.floor((py[i] - Y0) / RADIUS);
+      let best = Infinity;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const gx = cx + dx, gy = cy + dy; if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
+        const c = gy * W + gx;
+        for (let m = sCount[c]; m < sCount[c + 1]; m++) {
+          const k = sOrder[m], ex = sx[k] - px[i], ey = sy[k] - py[i], d2 = ex * ex + ey * ey;
+          if (d2 < best && Math.abs(pu[i] * su[k] + pv[i] * sv[k]) >= ALONG) best = d2;
+        }
+      }
+      near[i] = Math.sqrt(best);
+      if (i % 200000 === 0) { log(`Matched ${i.toLocaleString()} of ${px.length.toLocaleString()} track points…`); await tick(); }
+    }
+    function firstDay(k) {
+      const x = sx[k], y = sy[k];
       const cx = Math.floor((x - X0) / RADIUS), cy = Math.floor((y - Y0) / RADIUS);
       let best = 0;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const gx = cx + dx, gy = cy + dy; if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
         const c = gy * W + gx;
-        for (let k = count[c]; k < count[c + 1]; k++) {
-          const i = order[k], ex = px[i] - x, ey = py[i] - y;
-          if (ex * ex + ey * ey <= R2 && Math.abs(pu[i] * sx + pv[i] * sy) >= ALONG && (best === 0 || pd[i] < best)) best = pd[i];
+        for (let m = count[c]; m < count[c + 1]; m++) {
+          const i = order[m], ex = px[i] - x, ey = py[i] - y, d2 = ex * ex + ey * ey;
+          if (d2 <= R2 && Math.sqrt(d2) <= near[i] + TOL && Math.abs(pu[i] * su[k] + pv[i] * sv[k]) >= ALONG && (best === 0 || pd[i] < best)) best = pd[i];
         }
       }
       return best;   // 0 = never
     }
 
-    // 4. Check every street, about every 10 m
-    const names = [], nameIx = new Map(), blocks = [];
-    const added = new Map();               // day -> meters first covered that day
-    const quad = {}, street = new Map();
+    // 6. Check every street
+    const blocks = [], added = new Map(), quad = {}, street = new Map();
     let total = 0; const stubs = { n: 0, m: 0 };
-    for (let b = 0; b < kept.length; b++) {
-      const f = kept[b], g = f.geometry;
-      const parts = g.type === "MultiLineString" ? g.coordinates : [g.coordinates];
-      const name = (f.properties.ROUTENAME || "Unnamed street").replace(/\s+/g, " ").trim();
-      if (!nameIx.has(name)) { nameIx.set(name, names.length); names.push(name); }
-      const q = QUAD[String(f.properties.QUADRANT)] || "Other";
-      for (const coords of parts) {
-        const latlngs = coords.map(c => [c[1], c[0]]);
-        const mm = S.measure(latlngs); if (mm.length < 1) continue;
-        const n = S.samplesFor(mm.length), seg = mm.length / (n - 1);
-        const dd = new Array(n);
-        for (let i = 0; i < n; i++) {
-          const [x, y] = S.at(mm, i * seg);
-          const [sx, sy] = S.heading(mm, i * seg);
-          dd[i] = firstDay(x, y, sx, sy);
-        }
-        // Drop stubs: covered stretches too short to be the street itself.
-        if (STUB > 0) {
-          for (let i = 0; i < n; ) {
-            if (!dd[i]) { i++; continue; }
-            let j = i; while (j + 1 < n && dd[j + 1]) j++;
-            const len = (j - i + 1) * seg, atEnd = i === 0 || j === n - 1, whole = i === 0 && j === n - 1;
-            if (!whole && (atEnd ? len < STUB : len < STUB / 2)) {
-              for (let k = i; k <= j; k++) dd[k] = 0;
-              stubs.n++; stubs.m += len;
-            }
-            i = j + 1;
+    for (let b = 0; b < parts.length; b++) {
+      const { name, q, latlngs, mm, n, seg, first } = parts[b];
+      const dd = new Array(n);
+      for (let i = 0; i < n; i++) dd[i] = firstDay(first + i);
+      // Drop stubs: covered stretches too short to be the street itself.
+      if (STUB > 0) {
+        for (let i = 0; i < n; ) {
+          if (!dd[i]) { i++; continue; }
+          let j = i; while (j + 1 < n && dd[j + 1]) j++;
+          const len = (j - i + 1) * seg, atEnd = i === 0 || j === n - 1, whole = i === 0 && j === n - 1;
+          if (!whole && (atEnd ? len < STUB : len < STUB / 2)) {
+            for (let k = i; k <= j; k++) dd[k] = 0;
+            stubs.n++; stubs.m += len;
           }
+          i = j + 1;
         }
-        const runs = [];
-        for (let i = 0; i < n; i++) {
-          const d = dd[i];
-          if (runs.length && runs[runs.length - 2] === d) runs[runs.length - 1]++; else runs.push(d, 1);
-          // each sample stands for one step of street (half a step at each end)
-          const w = (i === 0 || i === n - 1) ? seg / 2 : seg;
-          if (d) added.set(d, (added.get(d) || 0) + w);
-          quad[q] = quad[q] || [0, 0]; quad[q][1] += w; if (d) quad[q][0] += w;
-          const st = street.get(name) || [0, 0]; st[1] += w; if (d) st[0] += w; street.set(name, st);
-        }
-        total += mm.length;
-        blocks.push([nameIx.get(name), q, S.encode(latlngs), runs]);
       }
-      if (b % 1500 === 0) { log(`Checked ${b.toLocaleString()} of ${kept.length.toLocaleString()} blocks…`); await tick(); }
+      const runs = [];
+      for (let i = 0; i < n; i++) {
+        const d = dd[i];
+        if (runs.length && runs[runs.length - 2] === d) runs[runs.length - 1]++; else runs.push(d, 1);
+        // each sample stands for one step of street (half a step at each end)
+        const w = (i === 0 || i === n - 1) ? seg / 2 : seg;
+        if (d) added.set(d, (added.get(d) || 0) + w);
+        quad[q] = quad[q] || [0, 0]; quad[q][1] += w; if (d) quad[q][0] += w;
+        const st = street.get(name) || [0, 0]; st[1] += w; if (d) st[0] += w; street.set(name, st);
+      }
+      total += mm.length;
+      blocks.push([nameIx.get(name), q, S.encode(latlngs), runs]);
+      if (b % 3000 === 0) { log(`Checked ${b.toLocaleString()} of ${parts.length.toLocaleString()} blocks…`); await tick(); }
     }
 
-    // 5. Totals and the journey over time
+    // 7. Totals and the journey over time
     const covered = [...added.values()].reduce((s, v) => s + v, 0);
     const days = [...added.keys()].sort((a, b) => a - b);
     const timeline = []; let run = 0;
@@ -185,11 +216,11 @@ async function build(save) {
     };
     const byQuadrant = Object.fromEntries(Object.entries(quad).map(([k, [c, t]]) => [k, [+(c / 1609.344).toFixed(1), +(t / 1609.344).toFixed(1)]]));
     const byStreet = [...street.entries()].map(([n, [c, t]]) => [nameIx.get(n), Math.round(c), Math.round(t)]);
-    log(`\nSettings: within ${RADIUS} m, heading along the street, stubs under ${STUB} m dropped (${stubs.n.toLocaleString()} stubs, ${(stubs.m / 1609.344).toFixed(1)} mi).`);
+    log(`\nSettings: within ${RADIUS} m of the closest street heading the same way, stubs under ${STUB} m dropped (${stubs.n.toLocaleString()} stubs, ${(stubs.m / 1609.344).toFixed(1)} mi).`);
     log(`${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
     log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
     log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
-    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: 35, stub: STUB }, byQuadrant, timeline, names, byStreet, blocks });
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: 35, stub: STUB, nearest: true }, byQuadrant, timeline, names, byStreet, blocks });
     log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
     window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs };
 
