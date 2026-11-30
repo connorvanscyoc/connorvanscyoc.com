@@ -161,21 +161,27 @@ async function build(save) {
     const credits = (i, k, d2) => d2 <= R2 && (!NEAREST || sn[k] === nearName[i] || Math.sqrt(d2) <= near[i] + TOL) && Math.abs(pu[i] * su[k] + pv[i] * sv[k]) >= ALONG;
     // Did any single activity run along samples first..last (not just cut across them)?
     function ranAlong(first, last, seg) {
-      const by = new Map();   // activity -> [minLat, maxLat, minAlong, maxAlong, n]
+      // Pair each crediting point with its nearest sample on this piece, then measure it in that sample's frame.
+      const best = new Map();   // point -> [d2, sample]
       for (let k = first; k <= last; k++) {
         const x = sx[k], y = sy[k], cx = Math.floor((x - X0) / RADIUS), cy = Math.floor((y - Y0) / RADIUS);
         for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
           const gx = cx + dx, gy = cy + dy; if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
           const c = gy * W + gx;
           for (let m = count[c]; m < count[c + 1]; m++) {
-            const i = order[m], ex = px[i] - x, ey = py[i] - y;
-            if (!credits(i, k, ex * ex + ey * ey)) continue;
-            const lat = -ex * sv[k] + ey * su[k], along = (k - first) * seg + ex * su[k] + ey * sv[k];
-            const r = by.get(pa[i]);
-            if (!r) by.set(pa[i], [lat, lat, along, along, 1]);
-            else { r[0] = Math.min(r[0], lat); r[1] = Math.max(r[1], lat); r[2] = Math.min(r[2], along); r[3] = Math.max(r[3], along); r[4]++; }
+            const i = order[m], ex = px[i] - x, ey = py[i] - y, d2 = ex * ex + ey * ey;
+            if (!credits(i, k, d2)) continue;
+            const b = best.get(i); if (!b || d2 < b[0]) best.set(i, [d2, k]);
           }
         }
+      }
+      const by = new Map();   // activity -> [minLat, maxLat, minAlong, maxAlong, n]
+      for (const [i, [, k]] of best) {
+        const ex = px[i] - sx[k], ey = py[i] - sy[k];
+        const lat = -ex * sv[k] + ey * su[k], along = (k - first) * seg + ex * su[k] + ey * sv[k];
+        const r = by.get(pa[i]);
+        if (!r) by.set(pa[i], [lat, lat, along, along, 1]);
+        else { r[0] = Math.min(r[0], lat); r[1] = Math.max(r[1], lat); r[2] = Math.min(r[2], along); r[3] = Math.max(r[3], along); r[4]++; }
       }
       const span = (last - first) * seg;
       for (const r of by.values()) if (r[4] >= 2 && r[1] - r[0] < 20 && r[3] - r[2] >= 0.5 * span) return true;
