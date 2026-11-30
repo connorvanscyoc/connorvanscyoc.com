@@ -51,6 +51,7 @@ const ALONG = Math.cos(35 * Math.PI / 180);   // ...heading along it (within 35Â
 // shorter than that keep theirs only if covered end to end). Short pieces in the middle of a block (under half
 // that) are dropped too.
 const STUB = +(QS.get("stub") ?? 40);
+const NEAREST = QS.get("nearest") !== "0";   // each track point counts only toward its closest street (and that street's other carriageway)
 
 async function build(save) {
   $("go").disabled = $("dry").disabled = true; $("log").textContent = "";
@@ -122,10 +123,10 @@ async function build(save) {
         parts.push({ name, q, latlngs, mm, n, seg: mm.length / (n - 1), first: ns }); ns += n;
       }
     }
-    const sx = new Float32Array(ns), sy = new Float32Array(ns), su = new Float32Array(ns), sv = new Float32Array(ns);
+    const sx = new Float32Array(ns), sy = new Float32Array(ns), su = new Float32Array(ns), sv = new Float32Array(ns), sn = new Int32Array(ns);
     for (const pt of parts) for (let i = 0; i < pt.n; i++) {
       const [x, y] = S.at(pt.mm, i * pt.seg), [u, v] = S.heading(pt.mm, i * pt.seg), k = pt.first + i;
-      sx[k] = x; sy[k] = y; su[k] = u; sv[k] = v;
+      sx[k] = x; sy[k] = y; su[k] = u; sv[k] = v; sn[k] = nameIx.get(pt.name);
     }
     const sCount = new Int32Array(W * H + 1), sOrder = new Int32Array(ns);
     const sCell = k => (sx[k] < X0 || sx[k] >= X1 || sy[k] < Y0 || sy[k] >= Y1) ? -1 : cellOf(sx[k], sy[k]);
@@ -137,19 +138,19 @@ async function build(save) {
     // 5. Each track point belongs to the street it's closest to (among streets running its way).
     //    Remember how far that is, so a parallel street a little farther off doesn't get credit too.
     const TOL = 12;   // meters of slack, since samples are 10 m apart
-    const near = new Float32Array(px.length).fill(Infinity);
+    const near = new Float32Array(px.length).fill(Infinity), nearName = new Int32Array(px.length).fill(-1);
     for (let i = 0; i < px.length; i++) {
       const cx = Math.floor((px[i] - X0) / RADIUS), cy = Math.floor((py[i] - Y0) / RADIUS);
-      let best = Infinity;
+      let best = Infinity, bn = -1;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
         const gx = cx + dx, gy = cy + dy; if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
         const c = gy * W + gx;
         for (let m = sCount[c]; m < sCount[c + 1]; m++) {
           const k = sOrder[m], ex = sx[k] - px[i], ey = sy[k] - py[i], d2 = ex * ex + ey * ey;
-          if (d2 < best && Math.abs(pu[i] * su[k] + pv[i] * sv[k]) >= ALONG) best = d2;
+          if (d2 < best && Math.abs(pu[i] * su[k] + pv[i] * sv[k]) >= ALONG) { best = d2; bn = sn[k]; }
         }
       }
-      near[i] = Math.sqrt(best);
+      near[i] = Math.sqrt(best); nearName[i] = bn;
       if (i % 200000 === 0) { log(`Matched ${i.toLocaleString()} of ${px.length.toLocaleString()} track pointsâ€¦`); await tick(); }
     }
     function firstDay(k) {
@@ -161,7 +162,7 @@ async function build(save) {
         const c = gy * W + gx;
         for (let m = count[c]; m < count[c + 1]; m++) {
           const i = order[m], ex = px[i] - x, ey = py[i] - y, d2 = ex * ex + ey * ey;
-          if (d2 <= R2 && Math.sqrt(d2) <= near[i] + TOL && Math.abs(pu[i] * su[k] + pv[i] * sv[k]) >= ALONG && (best === 0 || pd[i] < best)) best = pd[i];
+          if (d2 <= R2 && (!NEAREST || sn[k] === nearName[i] || Math.sqrt(d2) <= near[i] + TOL) && Math.abs(pu[i] * su[k] + pv[i] * sv[k]) >= ALONG && (best === 0 || pd[i] < best)) best = pd[i];
         }
       }
       return best;   // 0 = never
@@ -220,7 +221,7 @@ async function build(save) {
     log(`${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
     log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
     log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
-    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: 35, stub: STUB, nearest: true }, byQuadrant, timeline, names, byStreet, blocks });
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: 35, stub: STUB, nearest: NEAREST }, byQuadrant, timeline, names, byStreet, blocks });
     log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
     window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs };
 
