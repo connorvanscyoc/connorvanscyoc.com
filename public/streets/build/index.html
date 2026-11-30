@@ -143,7 +143,7 @@ async function build(save) {
 
     // 5. Each track point belongs to the street it's closest to (among streets running its way).
     //    Remember how far that is, so a parallel street a little farther off doesn't get credit too.
-    const TOL = 12;   // meters of slack, since samples are 10 m apart
+    const TOL = +(QS.get("tol") || 12);   // meters of slack, since samples are 10 m apart
     const near = new Float32Array(px.length).fill(Infinity), nearName = new Int32Array(px.length).fill(-1);
     for (let i = 0; i < px.length; i++) {
       const cx = Math.floor((px[i] - X0) / RADIUS), cy = Math.floor((py[i] - Y0) / RADIUS);
@@ -268,7 +268,7 @@ async function build(save) {
     log(`${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
     log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
     log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
-    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST, cross: CROSS, spread: SPREAD }, byQuadrant, timeline, names, byStreet, blocks });
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST, cross: CROSS, spread: SPREAD, tol: TOL }, byQuadrant, timeline, names, byStreet, blocks });
     log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
     window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs, crossed };
 
