@@ -79,6 +79,41 @@ async function build(save) {
       if (j.features.length < 2000) break;
     }
     const kept = feats.filter(f => f.geometry && !FREEWAY.has(String(f.properties.FHWAFUNCTIONALCLASS)) && !CLOSED.has(String(f.properties.OWNERSHIP)));
+    // Bridges. DC's map files several walkable/bikeable bridges (11th Street, 14th Street, Roosevelt, Wilson...) under
+    // freeway blocks. Take just the stretch of those blocks that's over the river (plus 40 m onto land each side);
+    // a bridge counts, toward both my miles and the total, once I've crossed it.
+    const WATER = "https://maps2.dcgis.dc.gov/dcgis/rest/services/DCGIS_DATA/Environment_Water_WebMercator/MapServer/24/query";
+    const rivers = (await fetch(`${WATER}?where=${encodeURIComponent("DESCRIPTION='River'")}&outSR=4326&maxAllowableOffset=0.00003&f=geojson`).then(r => r.json())).features || [];
+    const rings = [];
+    for (const f of rivers) { const g = f.geometry; if (!g) continue; for (const poly of (g.type === "MultiPolygon" ? g.coordinates : [g.coordinates])) for (const ring of poly) {
+      let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity; for (const [x, y] of ring) { a = Math.min(a, x); b = Math.min(b, y); c = Math.max(c, x); d = Math.max(d, y); }
+      rings.push({ ring, box: [a, b, c, d] }); } }
+    const inWater = (lat, lng) => { let inside = false; for (const { ring, box } of rings) { if (lng < box[0] || lng > box[2] || lat < box[1] || lat > box[3]) continue;
+      for (let i = 0, k = ring.length - 1; i < ring.length; k = i++) { const [xi, yi] = ring[i], [xk, yk] = ring[k];
+        if (((yi > lat) !== (yk > lat)) && (lng < (xk - xi) * (lat - yi) / (yk - yi) + xi)) inside = !inside; } } return inside; };
+    const BRIDGE_NAMES = { "INTERSTATE 695 I BN": "11th Street Bridge", "INTERSTATE 395   BN": "14th Street Bridge", "ROCHAMBEAU BRG SW": "14th Street Bridge",
+      "14TH ST SW": "14th Street Bridge", "INTERSTATE 66   BN": "Roosevelt Bridge", "INTERSTATE 95 BN": "Wilson Bridge", "NEW YORK AVE NE": "New York Ave Bridge",
+      "12TH EXPY SW": "12th Street Expressway bridge", "G W MEMORIAL PKWY SW": "Boundary Channel bridge", "INTERSTATE 295 I BN": "I-295 bridge" };
+    const bridgePieces = [];
+    for (const f of feats) {
+      if (!f.geometry || !FREEWAY.has(String(f.properties.FHWAFUNCTIONALCLASS)) || CLOSED.has(String(f.properties.OWNERSHIP))) continue;
+      const g = f.geometry;
+      for (const coords of (g.type === "MultiLineString" ? g.coordinates : [g.coordinates])) {
+        const latlngs = coords.map(c => [c[1], c[0]]), mm = S.measure(latlngs);
+        const n = S.samplesFor(mm.length), seg = mm.length / (n - 1), wet = [];
+        for (let i = 0; i < n; i++) { const [la, lo] = S.unproject(...S.at(mm, i * seg)); wet.push(inWater(la, lo)); }
+        for (let i = 0; i < n; ) {
+          if (!wet[i]) { i++; continue; }
+          let j = i; while (j + 1 < n && wet[j + 1]) j++;
+          if ((j - i + 1) * seg >= 40) {
+            const d0 = Math.max(0, i * seg - 40), d1 = Math.min(mm.length, j * seg + 40);
+            bridgePieces.push({ name: (BRIDGE_NAMES[f.properties.ROUTENAME] || f.properties.ROUTENAME + " bridge"), latlngs: S.cut(mm, d0, d1) });
+          }
+          i = j + 1;
+        }
+      }
+    }
+    log(`${bridgePieces.length} freeway-class stretches over the river (bridges), counted once crossed.`);
     log(`${kept.length.toLocaleString()} blocks count as streets (left out ${(feats.length - kept.length).toLocaleString()}: freeways, private, military, Metro).`);
 
     // 2. My tracks, from the heatmap
@@ -135,6 +170,11 @@ async function build(save) {
         const n = S.samplesFor(mm.length);
         parts.push({ name, q, latlngs, mm, n, seg: mm.length / (n - 1), first: ns }); ns += n;
       }
+    }
+    for (const bp of bridgePieces) {
+      if (!nameIx.has(bp.name)) { nameIx.set(bp.name, names.length); names.push(bp.name); }
+      const mm = S.measure(bp.latlngs), n = S.samplesFor(mm.length);
+      parts.push({ name: bp.name, q: "Bridges", latlngs: bp.latlngs, mm, n, seg: mm.length / (n - 1), first: ns, bridge: true }); ns += n;
     }
     const sx = new Float32Array(ns), sy = new Float32Array(ns), su = new Float32Array(ns), sv = new Float32Array(ns), sn = new Int32Array(ns);
     for (const pt of parts) for (let i = 0; i < pt.n; i++) {
@@ -212,9 +252,9 @@ async function build(save) {
 
     // 6. Check every street
     const blocks = [], added = new Map(), quad = {}, street = new Map();
-    let total = 0; const stubs = { n: 0, m: 0 }, crossed = { n: 0, m: 0 }, blockRule = { full: 0, partial: 0, m: 0 };
+    let total = 0; const stubs = { n: 0, m: 0 }, crossed = { n: 0, m: 0 }, blockRule = { full: 0, partial: 0, m: 0 }, bridgesCrossed = new Set();
     for (let b = 0; b < parts.length; b++) {
-      const { name, q, latlngs, mm, n, seg, first } = parts[b];
+      const { name, q, latlngs, mm, n, seg, first, bridge } = parts[b];
       const dd = new Array(n);
       for (let i = 0; i < n; i++) dd[i] = firstDay(first + i);
       // Drop stubs: covered stretches too short to be the street itself.
@@ -257,6 +297,8 @@ async function build(save) {
           }
         }
       }
+      if (bridge && !dd.some(Boolean)) continue;   // a bridge I haven't crossed doesn't count either way
+      if (bridge) bridgesCrossed.add(name);
       const runs = [];
       for (let i = 0; i < n; i++) {
         const d = dd[i];
@@ -288,12 +330,13 @@ async function build(save) {
     const byStreet = [...street.entries()].map(([n, [c, t]]) => [nameIx.get(n), Math.round(c), Math.round(t)]);
     log(`\nSettings: within ${RADIUS} m of the closest street heading the same way, stubs under ${STUB} m dropped (${stubs.n.toLocaleString()} stubs, ${(stubs.m / 1609.344).toFixed(1)} mi), short pieces only crossed at an angle dropped (${crossed.n.toLocaleString()}, ${(crossed.m / 1609.344).toFixed(1)} mi).` +
       (BLOCK ? ` Whole blocks only (${Math.round(BLOCK * 100)}%+): ${blockRule.full.toLocaleString()} blocks done, ${blockRule.partial.toLocaleString()} short partial pieces under ${MINRUN} m (${(blockRule.m / 1609.344).toFixed(1)} mi) left out.` : ""));
+    log(`Bridges crossed: ${[...bridgesCrossed].join(", ") || "none"}`);
     log(`${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
     log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
     log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
-    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST, cross: CROSS, spread: SPREAD, tol: TOL, block: BLOCK, minrun: MINRUN }, byQuadrant, timeline, names, byStreet, blocks });
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST, cross: CROSS, spread: SPREAD, tol: TOL, block: BLOCK, minrun: MINRUN, bridges: true }, byQuadrant, timeline, names, byStreet, blocks });
     log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
-    window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs, crossed, blockRule };
+    window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs, crossed, blockRule, bridgesCrossed: [...bridgesCrossed] };
 
     if (save) {
       const key = savedKey() || $("key").value.trim();
