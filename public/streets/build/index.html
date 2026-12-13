@@ -91,12 +91,12 @@ async function build(save) {
     const inWater = (lat, lng) => { let inside = false; for (const { ring, box } of rings) { if (lng < box[0] || lng > box[2] || lat < box[1] || lat > box[3]) continue;
       for (let i = 0, k = ring.length - 1; i < ring.length; k = i++) { const [xi, yi] = ring[i], [xk, yk] = ring[k];
         if (((yi > lat) !== (yk > lat)) && (lng < (xk - xi) * (lat - yi) / (yk - yi) + xi)) inside = !inside; } } return inside; };
+    // Only bridges with a sidewalk or trail; the rest of the freeway bridges stay out.
     const BRIDGE_NAMES = { "INTERSTATE 695 I BN": "11th Street Bridge", "INTERSTATE 395   BN": "14th Street Bridge", "ROCHAMBEAU BRG SW": "14th Street Bridge",
-      "14TH ST SW": "14th Street Bridge", "INTERSTATE 66   BN": "Roosevelt Bridge", "INTERSTATE 95 BN": "Wilson Bridge", "NEW YORK AVE NE": "New York Ave Bridge",
-      "12TH EXPY SW": "12th Street Expressway bridge", "G W MEMORIAL PKWY SW": "Boundary Channel bridge", "INTERSTATE 295 I BN": "I-295 bridge" };
+      "14TH ST SW": "14th Street Bridge", "INTERSTATE 66   BN": "Roosevelt Bridge", "INTERSTATE 95 BN": "Wilson Bridge" };
     const bridgePieces = [];
     for (const f of feats) {
-      if (!f.geometry || !FREEWAY.has(String(f.properties.FHWAFUNCTIONALCLASS)) || CLOSED.has(String(f.properties.OWNERSHIP))) continue;
+      if (!f.geometry || !BRIDGE_NAMES[f.properties.ROUTENAME] || CLOSED.has(String(f.properties.OWNERSHIP))) continue;
       const g = f.geometry;
       for (const coords of (g.type === "MultiLineString" ? g.coordinates : [g.coordinates])) {
         const latlngs = coords.map(c => [c[1], c[0]]), mm = S.measure(latlngs);
@@ -107,13 +107,13 @@ async function build(save) {
           let j = i; while (j + 1 < n && wet[j + 1]) j++;
           if ((j - i + 1) * seg >= 40) {
             const d0 = Math.max(0, i * seg - 40), d1 = Math.min(mm.length, j * seg + 40);
-            bridgePieces.push({ name: (BRIDGE_NAMES[f.properties.ROUTENAME] || f.properties.ROUTENAME + " bridge"), latlngs: S.cut(mm, d0, d1) });
+            bridgePieces.push({ name: BRIDGE_NAMES[f.properties.ROUTENAME], latlngs: S.cut(mm, d0, d1) });
           }
           i = j + 1;
         }
       }
     }
-    log(`${bridgePieces.length} freeway-class stretches over the river (bridges), counted once crossed.`);
+    log(`${bridgePieces.length} walkable bridge spans DC files as freeways (11th Street, 14th Street, Roosevelt, Wilson), counted once crossed.`);
     log(`${kept.length.toLocaleString()} blocks count as streets (left out ${(feats.length - kept.length).toLocaleString()}: freeways, private, military, Metro).`);
 
     // 2. My tracks, from the heatmap
