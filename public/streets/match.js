@@ -15,7 +15,9 @@
     turnPenalty: 2.5, // emission penalty for a street running across the direction of travel
     minChain: 80,     // a matched route shorter than this is noise (m)
     minPiece: 30,     // a partly covered block needs at least this much from one activity (m)
-    onStreet: 12,     // where a route starts or stops, trim points already drifting farther than this off the street (m)
+    onStreet: 12,
+    support: 15,      // a partly covered block's piece needs GPS points within this distance...
+    supportShare: 0.6,// ...along at least this share of it (m, fraction)     // where a route starts or stops, trim points already drifting farther than this off the street (m)
     snap: 3           // block ends this close together are the same intersection (m)
   };
 
@@ -139,9 +141,19 @@
       cur.push([p[0], p[1]]);
     }
     if (cur.length) runs.push(cur);
-    let gpsLen = 0, matchedLen = 0, chainGps = 0, chains = 0, offNet = 0, worst = null;
+    let gpsLen = 0, matchedLen = 0, chainGps = 0, chains = 0, offNet = 0, worst = null, unsupported = 0;
     const mine = new Map();   // this activity's intervals, per edge
     const add = (e, s0, s1) => { if (s1 - s0 < 0.5) return; let l = mine.get(e); if (!l) mine.set(e, l = []); l.push([Math.max(0, s0), Math.min(net.edges[e].len, s1)]); };
+
+    // all of this activity's (resampled) GPS points, gridded, to check pieces against later
+    const G = 20, grid = new Map();
+    for (const run of runs) for (const [x, y] of run) { const k = Math.floor(x / G) + "," + Math.floor(y / G); let l = grid.get(k); if (!l) grid.set(k, l = []); l.push(x, y); }
+    const gpsNear = (x, y, r) => { const cx = Math.floor(x / G), cy = Math.floor(y / G), R = Math.ceil(r / G);
+      for (let dx = -R; dx <= R; dx++) for (let dy = -R; dy <= R; dy++) { const l = grid.get((cx + dx) + "," + (cy + dy)); if (!l) continue;
+        for (let i = 0; i < l.length; i += 2) if (Math.hypot(l[i] - x, l[i + 1] - y) <= r) return true; } return false; };
+    const pointAt = (e, d) => { const { xy, cum } = net.edges[e]; let i = 1; while (i < cum.length - 1 && cum[i] < d) i++;
+      const seg = cum[i] - cum[i - 1] || 1, t = Math.max(0, Math.min(1, (d - cum[i - 1]) / seg));
+      return [xy[i - 1][0] + (xy[i][0] - xy[i - 1][0]) * t, xy[i - 1][1] + (xy[i][1] - xy[i - 1][1]) * t]; };
 
     for (const run of runs) {
       for (let i = 1; i < run.length; i++) gpsLen += Math.hypot(run[i][0] - run[i - 1][0], run[i][1] - run[i - 1][1]);
@@ -214,10 +226,15 @@
       const len = net.edges[e].len, whole = merged.reduce((t, [a, b]) => t + b - a, 0) >= len - 2 * o.snap - 4;
       for (const [s0, s1] of merged) {
         if (!whole && s1 - s0 < o.minPiece) continue;
+        if (!whole) {   // a piece of a block (not the whole thing): the GPS has to actually be on it
+          let n = 0, ok = 0;
+          for (let d = s0; d <= s1; d += 5) { n++; if (gpsNear(...pointAt(e, d), o.support)) ok++; }
+          if (ok < o.supportShare * n) { unsupported++; continue; }
+        }
         let c = cover.get(e); if (!c) cover.set(e, c = []); c.push([s0, s1, day]);
       }
     }
-    return { gpsLen, matchedLen, chainGps, chains, offNet, worst };
+    return { gpsLen, matchedLen, chainGps, chains, offNet, worst, unsupported };
   }
 
   root.Matcher = { OPT, buildNetwork, candidates, matchActivity };
