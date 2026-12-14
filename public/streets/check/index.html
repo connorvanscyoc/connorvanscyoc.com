@@ -50,10 +50,12 @@
     for (const [e, list] of cover) { const m = S.measure(parts[e].ll); for (const [s0, s1] of list) red.push(S.cut(m, s0, s1)); }
     L.polyline(red, { renderer, color: "#E91436", weight: 5, opacity: 0.85 }).addTo(layer);
     L.polyline(a.p.map(S.decode), { renderer, color: "#2456B8", weight: 2, opacity: 0.9 }).addTo(layer);
-    if (lls.length) map.fitBounds(L.latLngBounds(lls), { padding: [20, 20] });
+    const spot = new URLSearchParams(location.search).get("at");
+    if (spot) { const [la, lo, z] = spot.split(",").map(Number); map.setView([la, lo], z || 17); }
+    else if (lls.length) map.fitBounds(L.latLngBounds(lls), { padding: [20, 20] });
     $("title").textContent = `#${ai} · ${a.d} · ${a.k} · ${a.m} mi`;
     $("stats").textContent = `GPS on streets ${(st.chainGps / 1609.344).toFixed(2)} mi, route ${(st.matchedLen / 1609.344).toFixed(2)} mi, ${st.chains} stretch(es)`;
-    history.replaceState(null, "", "?a=" + ai);
+    history.replaceState(null, "", "?a=" + ai + (spot ? "&at=" + spot : ""));
   }
   $("prev").onclick = () => { at = (at - 1 + inDC.length) % inDC.length; show(); };
   $("next").onclick = () => { at = (at + 1) % inDC.length; show(); };
