@@ -276,7 +276,7 @@ async function build(save) {
         }
         if (!any || pts.length < 2) continue;
         const st = M.matchActivity(net, pts, S.dayOf(a.d), cover);
-        if (st.gpsLen > 50) audit.push({ i: ai, d: a.d, k: a.k, gps: Math.round(st.gpsLen), matched: Math.round(st.matchedLen), chains: st.chains });
+        if (st.gpsLen > 50) audit.push({ i: ai, d: a.d, k: a.k, gps: Math.round(st.gpsLen), onStreets: Math.round(st.chainGps), matched: Math.round(st.matchedLen), chains: st.chains, worst: st.worst });
         if (audit.length % 40 === 0) { log(`Matched ${audit.length} activities…`); await tick(); }
       }
       // each 10 m of street gets the first day a route covered it

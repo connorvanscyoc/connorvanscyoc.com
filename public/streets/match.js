@@ -139,7 +139,7 @@
       cur.push([p[0], p[1]]);
     }
     if (cur.length) runs.push(cur);
-    let gpsLen = 0, matchedLen = 0, chains = 0, offNet = 0;
+    let gpsLen = 0, matchedLen = 0, chainGps = 0, chains = 0, offNet = 0, worst = null;
     const mine = new Map();   // this activity's intervals, per edge
     const add = (e, s0, s1) => { if (s1 - s0 < 0.5) return; let l = mine.get(e); if (!l) mine.set(e, l = []); l.push([Math.max(0, s0), Math.min(net.edges[e].len, s1)]); };
 
@@ -158,7 +158,8 @@
         let t0 = 0, t1 = chain.length - 1;
         while (t0 < t1 && chain[t0].cands[picks[t0]].d > o.onStreet) t0++;
         while (t1 > t0 && chain[t1].cands[picks[t1]].d > o.onStreet) t1--;
-        let len = 0; const marks = [];
+        let len = 0, straight = 0; const marks = [];
+        for (let t = t0 + 1; t <= t1; t++) straight += Math.hypot(chain[t].x - chain[t - 1].x, chain[t].y - chain[t - 1].y);
         for (let t = t0 + 1; t <= t1; t++) {
           const a = chain[t - 1].cands[picks[t - 1]], b = chain[t].cands[picks[t]], r = chain[t].route[picks[t]];
           len += r.d;
@@ -167,7 +168,10 @@
           for (const ei of pathEdges(r.cache.get(r.u), r.v)) marks.push([ei, 0, net.edges[ei].len]);
           marks.push(r.ve === "a" ? [b.e, 0, b.s] : [b.e, b.s, net.edges[b.e].len]);
         }
-        if (len >= o.minChain) { for (const m of marks) add(...m); matchedLen += len; chains++; }
+        if (len >= o.minChain) {
+          for (const m of marks) add(...m); matchedLen += len; chainGps += straight; chains++;
+          const extra = len - straight; if (!worst || extra > worst.extra) worst = { extra: Math.round(extra), x: Math.round(chain[t0].x), y: Math.round(chain[t0].y) };
+        }
         chain = [];
       };
       const cache = new Map();
@@ -213,7 +217,7 @@
         let c = cover.get(e); if (!c) cover.set(e, c = []); c.push([s0, s1, day]);
       }
     }
-    return { gpsLen, matchedLen, chains, offNet };
+    return { gpsLen, matchedLen, chainGps, chains, offNet, worst };
   }
 
   root.Matcher = { OPT, buildNetwork, candidates, matchActivity };
