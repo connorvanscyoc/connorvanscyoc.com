@@ -27,6 +27,7 @@
   <pre id="log"></pre>
 </div>
 <script src="../lib.js"></script>
+<script src="../match.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const m = location.hash.match(/key=([^&]+)/);
@@ -44,6 +45,9 @@ const FREEWAY = new Set(["1", "2"]), CLOSED = new Set(["4", "5", "6", "9", "10",
 const QUAD = { "1": "NW", "2": "NE", "3": "SE", "4": "SW", "5": "Bridges", "0": "Other" };
 // Settings can be tried out with ?radius=20&stub=40 before saving.
 const QS = new URLSearchParams(location.search);
+// "match" (default): work out each activity's actual route through the street network and color only that.
+// "rules": the older method, every 10 m of street checked on its own against nearby GPS points.
+const METHOD = QS.get("method") || "match";
 const RADIUS = +(QS.get("radius") || 30);   // a stretch of street counts once a track passes within this many meters...
 const ALONG_DEG = +(QS.get("along") || 35);
 const ALONG = Math.cos(ALONG_DEG * Math.PI / 180);   // ...heading along it (within 35°), not just crossing it.
@@ -192,7 +196,7 @@ async function build(save) {
     //    Remember how far that is, so a parallel street a little farther off doesn't get credit too.
     const TOL = +(QS.get("tol") || 12);   // meters of slack, since samples are 10 m apart
     const near = new Float32Array(px.length).fill(Infinity), nearName = new Int32Array(px.length).fill(-1);
-    for (let i = 0; i < px.length; i++) {
+    for (let i = 0; i < (METHOD === "match" ? 0 : px.length); i++) {
       const cx = Math.floor((px[i] - X0) / RADIUS), cy = Math.floor((py[i] - Y0) / RADIUS);
       let best = Infinity, bn = -1;
       for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
@@ -250,15 +254,74 @@ async function build(save) {
       return best;   // 0 = never
     }
 
+    // 5b. Map matching: each activity's route through the network, then the days each 10 m of street was first on a route.
+    const sDay = new Int32Array(ns), sPart = new Int32Array(ns), audit = [];
+    parts.forEach((pt, b) => { for (let i = 0; i < pt.n; i++) sPart[pt.first + i] = b; });
+    if (METHOD === "match") {
+      const M = window.Matcher;
+      const net = M.buildNetwork(parts.map(pt => ({ xy: pt.mm.xy, cum: pt.mm.cum, length: pt.mm.length })));
+      log(`Street network: ${net.nodes.length.toLocaleString()} intersections, ${net.edges.length.toLocaleString()} blocks.`); await tick();
+      const cover = new Map();
+      for (let ai = 0; ai < T.activities.length; ai++) {
+        if (ONLY != null && String(ai) !== ONLY) continue;
+        const a = T.activities[ai], pts = [];
+        let gap = false, any = false;
+        for (const enc of a.p) {
+          gap = true;
+          for (const ll of S.decode(enc)) {
+            const [x, y] = S.project(ll[0], ll[1]);
+            if (x < X0 || x >= X1 || y < Y0 || y >= Y1) { gap = true; continue; }
+            const pt = [x, y]; if (gap && pts.length) pt.gap = true; gap = false; pts.push(pt); any = true;
+          }
+        }
+        if (!any || pts.length < 2) continue;
+        const st = M.matchActivity(net, pts, S.dayOf(a.d), cover);
+        if (st.gpsLen > 50) audit.push({ i: ai, d: a.d, k: a.k, gps: Math.round(st.gpsLen), matched: Math.round(st.matchedLen), chains: st.chains });
+        if (audit.length % 40 === 0) { log(`Matched ${audit.length} activities…`); await tick(); }
+      }
+      // each 10 m of street gets the first day a route covered it
+      for (const [e, list] of cover) {
+        const pt = parts[e];
+        for (let i = 0; i < pt.n; i++) {
+          const pos = i * pt.seg;
+          for (const [s0, s1, day] of list) if (pos >= s0 - 5 && pos <= s1 + 5 && (!sDay[pt.first + i] || day < sDay[pt.first + i])) sDay[pt.first + i] = day;
+        }
+      }
+      // Divided streets: DC draws each direction as its own line. Riding one side covers the street, so
+      // copy coverage to the same-named line running alongside (beside it, not ahead of it).
+      const orig = sDay.slice(); let mirrored = 0;
+      for (let k = 0; k < ns; k++) {
+        if (!orig[k]) continue;
+        const cx = Math.floor((sx[k] - X0) / RADIUS), cy = Math.floor((sy[k] - Y0) / RADIUS);
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const gx = cx + dx, gy = cy + dy; if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
+          const c = gy * W + gx;
+          for (let m = sCount[c]; m < sCount[c + 1]; m++) {
+            const k2 = sOrder[m]; if (sPart[k2] === sPart[k] || sn[k2] !== sn[k]) continue;
+            const ex = sx[k2] - sx[k], ey = sy[k2] - sy[k], d = Math.hypot(ex, ey);
+            if (d > RADIUS || Math.abs(su[k] * su[k2] + sv[k] * sv[k2]) < 0.9) continue;
+            if (Math.abs(-ex * sv[k] + ey * su[k]) < 8 || Math.abs(ex * su[k] + ey * sv[k]) > 15) continue;
+            if (!sDay[k2] || orig[k] < sDay[k2]) { if (!sDay[k2]) mirrored++; sDay[k2] = orig[k]; }
+          }
+        }
+      }
+      log(`Matched ${audit.length} activities through DC; copied ${mirrored.toLocaleString()} samples to the other side of divided streets.`);
+    }
+
     // 6. Check every street
     const blocks = [], added = new Map(), quad = {}, street = new Map();
     let total = 0; const stubs = { n: 0, m: 0 }, crossed = { n: 0, m: 0 }, blockRule = { full: 0, partial: 0, m: 0 }, bridgesCrossed = new Set();
     for (let b = 0; b < parts.length; b++) {
       const { name, q, latlngs, mm, n, seg, first, bridge } = parts[b];
       const dd = new Array(n);
-      for (let i = 0; i < n; i++) dd[i] = firstDay(first + i);
+      for (let i = 0; i < n; i++) dd[i] = METHOD === "match" ? sDay[first + i] : firstDay(first + i);
+      if (METHOD === "match") {
+        // A block that's nearly all covered (GPS rarely reaches the exact corner) counts whole.
+        const got = dd.filter(Boolean).sort((a, b) => a - b);
+        if (got.length && got.length >= 0.9 * n) { const day = got[Math.max(0, Math.ceil(0.9 * n) - 1)]; for (let i = 0; i < n; i++) dd[i] = day; blockRule.full++; }
+      }
       // Drop stubs: covered stretches too short to be the street itself.
-      if (STUB > 0) {
+      if (METHOD !== "match" && STUB > 0) {
         for (let i = 0; i < n; ) {
           if (!dd[i]) { i++; continue; }
           let j = i; while (j + 1 < n && dd[j + 1]) j++;
@@ -270,7 +333,7 @@ async function build(save) {
           i = j + 1;
         }
       }
-      if (CROSS > 0) {
+      if (METHOD !== "match" && CROSS > 0) {
         for (let i = 0; i < n; ) {
           if (!dd[i]) { i++; continue; }
           let j = i; while (j + 1 < n && dd[j + 1]) j++;
@@ -282,7 +345,7 @@ async function build(save) {
           i = j + 1;
         }
       }
-      if (BLOCK > 0) {
+      if (METHOD !== "match" && BLOCK > 0) {
         const got = dd.filter(Boolean).sort((a, b) => a - b);
         if (got.length >= BLOCK * n) {
           const day = got[Math.max(0, Math.ceil(BLOCK * n) - 1)];   // the day the block reached the threshold
@@ -328,14 +391,16 @@ async function build(save) {
     };
     const byQuadrant = Object.fromEntries(Object.entries(quad).map(([k, [c, t]]) => [k, [+(c / 1609.344).toFixed(1), +(t / 1609.344).toFixed(1)]]));
     const byStreet = [...street.entries()].map(([n, [c, t]]) => [nameIx.get(n), Math.round(c), Math.round(t)]);
-    log(`\nSettings: within ${RADIUS} m of the closest street heading the same way, stubs under ${STUB} m dropped (${stubs.n.toLocaleString()} stubs, ${(stubs.m / 1609.344).toFixed(1)} mi), short pieces only crossed at an angle dropped (${crossed.n.toLocaleString()}, ${(crossed.m / 1609.344).toFixed(1)} mi).` +
+    if (METHOD === "match") log(`\nMethod: each activity's route through the street network (blocks 90%+ covered count whole, ${blockRule.full.toLocaleString()} of them).`);
+    else log(`\nSettings: within ${RADIUS} m of the closest street heading the same way, stubs under ${STUB} m dropped (${stubs.n.toLocaleString()} stubs, ${(stubs.m / 1609.344).toFixed(1)} mi), short pieces only crossed at an angle dropped (${crossed.n.toLocaleString()}, ${(crossed.m / 1609.344).toFixed(1)} mi).` +
       (BLOCK ? ` Whole blocks only (${Math.round(BLOCK * 100)}%+): ${blockRule.full.toLocaleString()} blocks done, ${blockRule.partial.toLocaleString()} short partial pieces under ${MINRUN} m (${(blockRule.m / 1609.344).toFixed(1)} mi) left out.` : ""));
     log(`Bridges crossed: ${[...bridgesCrossed].join(", ") || "none"}`);
     log(`${summary.coveredMiles} of ${summary.totalMiles} miles of DC streets: ${summary.percent}%`);
     log(`Streets done (95%+): ${summary.streetsDone} of ${summary.streets}; started: ${summary.streetsStarted}`);
     log("By quadrant: " + Object.entries(byQuadrant).map(([k, [c, t]]) => `${k} ${Math.round(100 * c / t)}%`).join(", "));
-    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST, cross: CROSS, spread: SPREAD, tol: TOL, block: BLOCK, minrun: MINRUN, bridges: true }, byQuadrant, timeline, names, byStreet, blocks });
+    const data = JSON.stringify({ v: 1, summary, rule: { radius: RADIUS, step: S.STEP, alongDegrees: ALONG_DEG, stub: STUB, nearest: NEAREST, cross: CROSS, spread: SPREAD, tol: TOL, block: BLOCK, minrun: MINRUN, bridges: true, method: METHOD }, byQuadrant, timeline, names, byStreet, blocks });
     log(`Data: ${(data.length / 1024).toFixed(0)} KB`);
+    window.__audit = audit;
     window.__streets = { summary, byQuadrant, timeline, byStreet, names, blocks, stubs, crossed, blockRule, bridgesCrossed: [...bridgesCrossed] };
 
     if (save) {
