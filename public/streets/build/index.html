@@ -305,7 +305,24 @@ async function build(save) {
           }
         }
       }
-      log(`Matched ${audit.length} activities through DC; copied ${mirrored.toLocaleString()} samples to the other side of divided streets.`);
+      // Strong evidence the route matching missed (noisy or broken GPS, a street that's really a path, like
+      // Klingle Rd): two or more separate activities ran within 10 m along it, heading its way.
+      let strong = 0;
+      for (let k = 0; k < ns; k++) {
+        if (sDay[k]) continue;
+        const cx = Math.floor((sx[k] - X0) / RADIUS), cy = Math.floor((sy[k] - Y0) / RADIUS), first = new Map();
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const gx = cx + dx, gy = cy + dy; if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
+          const c = gy * W + gx;
+          for (let m = count[c]; m < count[c + 1]; m++) {
+            const i = order[m];
+            if (Math.hypot(px[i] - sx[k], py[i] - sy[k]) > 10 || Math.abs(pu[i] * su[k] + pv[i] * sv[k]) < 0.9) continue;
+            if (!first.has(pa[i]) || pd[i] < first.get(pa[i])) first.set(pa[i], pd[i]);
+          }
+        }
+        if (first.size >= 2) { sDay[k] = [...first.values()].sort((a, b) => a - b)[1]; strong++; }
+      }
+      log(`Matched ${audit.length} activities through DC; copied ${mirrored.toLocaleString()} samples to the other side of divided streets; ${strong.toLocaleString()} more samples on strong evidence.`);
     }
 
     // 6. Check every street
