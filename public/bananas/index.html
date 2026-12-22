@@ -123,7 +123,13 @@ h1,h2,h3{margin:0;}
 .seg-on{background:var(--cocoa);color:var(--paper);border-color:var(--cocoa);font-weight:700;}
 
 /* charts */
-.chart{width:100%;position:relative;}
+.chart{width:100%;position:relative;touch-action:pan-y;
+  -webkit-user-select:none;user-select:none;-webkit-touch-callout:none;}
+/* On a phone, holding a finger down should read the charts, never select text. */
+@media (hover:none) and (pointer:coarse){
+  body{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;}
+  input,textarea{-webkit-user-select:text;user-select:text;}
+}
 .chart svg{display:block;width:100%;}
 .tip{position:absolute;pointer-events:none;opacity:0;transform:translate(-50%,-100%);
   background:var(--paper);border:1px solid var(--cocoa);border-radius:10px;padding:7px 10px;
@@ -741,7 +747,9 @@ function chartFrame(box, height) {
   var tip = document.createElement("div");
   tip.className = "tip";
   box.appendChild(tip);
-  return { svg: svg, tip: tip, w: w, h: height };
+  var f = { box: box, svg: svg, tip: tip, stem: null, hits: [], w: w, h: height };
+  wireChart(f);
+  return f;
 }
 
 function axes(f, m, top, step) {
@@ -786,17 +794,105 @@ function xLabel(f, x, text, anchor) {
   f.svg.appendChild(t);
 }
 
+/* Registers one readable spot on a chart. A mouse reads it by hovering;
+   fingers are handled for the whole chart at once in wireChart. */
 function hover(f, rect, html, cx, cy) {
-  rect.addEventListener("pointerenter", function () { showTip(f, html, cx, cy); });
-  rect.addEventListener("pointerdown", function () { showTip(f, html, cx, cy); });
+  var x = Number(rect.getAttribute("x"));
+  f.hits.push({ x0: x, x1: x + Number(rect.getAttribute("width")), html: html, cx: cx, cy: cy });
+  function show(ev) { if (ev.pointerType !== "touch") showTip(f, html, cx, cy); }
+  rect.addEventListener("pointerenter", show);
+  rect.addEventListener("pointerdown", show);
 }
 
+function hideTip(f) {
+  f.tip.classList.remove("on");
+  if (f.stem) { f.stem.remove(); f.stem = null; }
+}
+
+var shownChart = null;   // the chart whose value is showing, if any
+
 function showTip(f, html, cx, cy) {
+  if (shownChart && shownChart !== f) hideTip(shownChart);
+  shownChart = f;
   f.tip.innerHTML = html;
-  f.tip.style.left = Math.max(48, Math.min(f.w - 48, cx)) + "px";
+  var half = Math.min(f.w / 2, f.tip.offsetWidth / 2);
+  f.tip.style.left = Math.max(half, Math.min(f.w - half, cx)) + "px";
   f.tip.style.top = Math.max(34, cy - 8) + "px";
   f.tip.classList.add("on");
 }
+
+/* Touch: tap a spot and its value stays up. Slide sideways, or hold and then
+   slide any direction, to run through the values. An up-or-down swipe still
+   scrolls the page. The value sits at the top of the chart, clear of the
+   finger, with a line down to the spot it belongs to. */
+var HOLD_MS = 220, DOUBLE_TAP_MS = 400;
+
+function wireChart(f) {
+  var box = f.box, mode = null, sx = 0, sy = 0, holdTimer = null, lastEnd = 0;
+
+  function read(clientX) {
+    if (!f.hits.length) return;
+    var x = clientX - box.getBoundingClientRect().left;
+    var best = null, gap = Infinity;
+    f.hits.forEach(function (h) {
+      var d = x < h.x0 ? h.x0 - x : x > h.x1 ? x - h.x1 : 0;
+      if (d < gap) { gap = d; best = h; }
+    });
+    showTip(f, best.html, best.cx, 0);
+    if (!f.stem) {
+      f.stem = el("line", { stroke: "var(--cocoa)", "stroke-width": 1.5, "pointer-events": "none" });
+      f.svg.appendChild(f.stem);
+    }
+    f.stem.setAttribute("x1", best.cx); f.stem.setAttribute("x2", best.cx);
+    f.stem.setAttribute("y1", 0); f.stem.setAttribute("y2", best.cy);
+  }
+
+  box.addEventListener("touchstart", function (ev) {
+    clearTimeout(holdTimer);
+    if (ev.touches.length > 1) { mode = null; return; }
+    /* A second quick touch is what brings up the iPhone magnifier. */
+    if (Date.now() - lastEnd < DOUBLE_TAP_MS && ev.cancelable) ev.preventDefault();
+    var t = ev.touches[0];
+    sx = t.clientX; sy = t.clientY; mode = "wait";
+    holdTimer = setTimeout(function () {
+      if (mode === "wait") { mode = "read"; read(sx); }
+    }, HOLD_MS);
+  }, { passive: false });
+
+  box.addEventListener("touchmove", function (ev) {
+    if (!mode || mode === "scroll") return;
+    var t = ev.touches[0];
+    if (mode === "wait") {
+      var dx = Math.abs(t.clientX - sx), dy = Math.abs(t.clientY - sy);
+      if (dy > 8 && dy > dx) { mode = "scroll"; clearTimeout(holdTimer); return; }
+      if (dx <= 6 || dx < dy) return;
+      mode = "read"; clearTimeout(holdTimer);
+    }
+    if (ev.cancelable) ev.preventDefault();
+    read(t.clientX);
+  }, { passive: false });
+
+  box.addEventListener("touchend", function (ev) {
+    clearTimeout(holdTimer);
+    if (mode === "wait") read(sx);
+    if (mode && mode !== "scroll") {
+      if (ev.cancelable) ev.preventDefault();
+      lastEnd = Date.now();
+    }
+    mode = null;
+  }, { passive: false });
+
+  box.addEventListener("touchcancel", function () { clearTimeout(holdTimer); mode = null; });
+  box.addEventListener("contextmenu", function (ev) { if (mode) ev.preventDefault(); });
+  box.addEventListener("pointerleave", function (ev) { if (ev.pointerType !== "touch") hideTip(f); });
+}
+
+/* Tapping anywhere off the charts puts the value away. Scrolling doesn't. */
+document.addEventListener("pointerup", function (ev) {
+  if (ev.pointerType === "touch" && shownChart && !ev.target.closest(".chart")) {
+    hideTip(shownChart); shownChart = null;
+  }
+});
 
 /* Bars take a fixed share of their slot, so a chart looks equally dense
    whether it holds 8 bars or 30. opts.barW only caps them when there are few.
@@ -884,7 +980,6 @@ function barChart(box, data, opts) {
     if (data.length > 1) xLabel(f, m.l + slot * 0.5, data[0].label, "start");
     xLabel(f, m.l + slot * (last + 0.5) + Math.min(bw/2, slot/2), lastText, "end");
   }
-  box.addEventListener("pointerleave", function () { f.tip.classList.remove("on"); });
 }
 
 /* The inventory chart. One equal step per logged entry. Each grocery run is
@@ -1025,7 +1120,6 @@ function stepChart(box, pts, dayTicks, height) {
     draw(run.items[1], hi);
   });
   if (nowSpot) draw(nowC, nowSpot);
-  box.addEventListener("pointerleave", function () { f.tip.classList.remove("on"); });
 }
 
 /* Average bananas by weekday as a line through the week. Weekdays with no
@@ -1086,7 +1180,6 @@ function lineChart(box, data, opts) {
       "</b> a day on average</div><div>from " + d.count + " " + esc(d.long) + (d.count === 1 ? "" : "s") + "</div>",
       X(i), Y(d.n));
   });
-  box.addEventListener("pointerleave", function () { f.tip.classList.remove("on"); });
 }
 
 /* The Log tab's chart. The bar for the day you're logging to is yellow and
@@ -1184,7 +1277,6 @@ function logChart(box, win, opts) {
   }
   lastBar = { key: opts.highlightKey, n: hiN };
 
-  box.addEventListener("pointerleave", function () { f.tip.classList.remove("on"); });
 }
 
 /* ================================================================ */
@@ -1385,7 +1477,7 @@ function viewRecords(S) {
             '</div></div><div class="rl-n">' + (r[1] == null ? "—" : r[1]) + "</div></li>";
         }).join("") + "</ul></div>";
     };
-    return heatmapHTML(S) + '<div class="rec-wrap"><div class="rec-chart">' + wdChart + '</div><div class="rec-lists">' +
+    return '<div class="rec-wrap"><div class="rec-chart">' + wdChart + '</div><div class="rec-lists">' +
       list("Personal bests", stats.bests) + list("The house", stats.house) + list("Lifetime", stats.life) +
       "</div></div>";
   }
@@ -1395,8 +1487,12 @@ function viewRecords(S) {
       '<ul class="gcards gcards-3">' + cards(stats.bests) + "</ul>" +
       '<ul class="gcards gcards-3 gcards-gap">' + cards(stats.house) + "</ul>") +
     wdChart +
-    section("Lifetime", "", '<ul class="gcards">' + cards(stats.life) + "</ul>") +
-    heatmapHTML(S);
+    section("Lifetime", "", '<ul class="gcards">' + cards(stats.life) + "</ul>");
+}
+
+function viewCalendar(S) {
+  if (!events.length) return blank(canEdit ? "Log a banana and the calendar starts filling in." : "Loading the bananas\u2026");
+  return heatmapHTML(S) || blank("The calendar starts tomorrow, once today is a full day.");
 }
 
 /* Only shows for the device holding the key. */
@@ -1464,6 +1560,7 @@ function render() {
   var S = computeStats();
   var body = tab === "log" ? viewLog(S)
     : tab === "trends" ? viewTrends(S)
+    : tab === "calendar" ? viewCalendar(S)
     : tab === "data" ? viewData(S)
     : viewRecords(S);
 
@@ -1476,7 +1573,7 @@ function render() {
   }
 
   var tabs = '<nav class="tabs"><a class="brand" href="/">Banana Counter</a>' +
-    (wide() ? [["trends","Trends"],["records","Stats"]] : [["log","Log"],["trends","Trends"],["records","Stats"]])
+    (wide() ? [] : [["log","Log"]]).concat([["trends","Trends"],["calendar","Calendar"],["records","Stats"]])
       .concat(canEdit ? [["data","Data"]] : []).map(function (p) {
       return '<button class="tab' + (tab === p[0] ? " tab-on" : "") +
         '" data-act="tab" data-v="' + p[0] + '">' + p[1] + "</button>";
